@@ -4,9 +4,36 @@ import os
 from pathlib import Path
 
 
-def _load_dotenv():
-    """Minimal .env loader — no external dependency."""
-    for candidate in [Path.cwd() / ".env", Path(__file__).resolve().parent.parent.parent / ".env"]:
+def _candidate_env_files() -> list[Path]:
+    """Return candidate .env locations, in priority order.
+
+    Searches the current working directory and every parent up to the
+    filesystem root, then the packaged project root. This makes the server
+    work no matter which directory an MCP client launches it from.
+    """
+    candidates: list[Path] = []
+
+    cwd = Path.cwd()
+    for folder in [cwd, *cwd.parents]:
+        candidates.append(folder / ".env")
+
+    # Project root relative to this file (…/suppa2.0-mcp-server/.env)
+    candidates.append(Path(__file__).resolve().parent.parent.parent / ".env")
+
+    # De-duplicate while preserving order.
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for c in candidates:
+        key = str(c)
+        if key not in seen:
+            seen.add(key)
+            unique.append(c)
+    return unique
+
+
+def _load_dotenv() -> None:
+    """Minimal .env loader — no external dependency. First match wins."""
+    for candidate in _candidate_env_files():
         if candidate.is_file():
             with open(candidate, encoding="utf-8") as f:
                 for line in f:
@@ -28,3 +55,21 @@ API_KEY: str = os.environ.get("SUPPA_API_KEY") or os.environ.get("SUPPA_TOKEN") 
 LANG: str = os.environ.get("SUPPA_LANG", "en")
 TZ: str = os.environ.get("SUPPA_TZ", "Europe/Kyiv")
 TASKS_ENTITY_ID: int = int(os.environ.get("SUPPA_TASKS_ENTITY_ID", "37"))
+
+# ---------------------------------------------------------------------------
+# Suppa 1.0 (source platform) — used by the migration connector
+# ---------------------------------------------------------------------------
+V1_BASE_URL: str = os.environ.get("SUPPA_V1_BASE_URL", "https://sp.modern-expo.com").rstrip("/")
+V1_API_KEY: str = os.environ.get("SUPPA_V1_API_KEY") or os.environ.get("SUPPA_V1_TOKEN") or ""
+V1_ACCESS_TOKEN: str = os.environ.get("SUPPA_V1_ACCESS_TOKEN") or ""
+
+
+def masked_key(value: str = "") -> str:
+    """Return a masked preview of a secret for safe logging."""
+    secret = value or API_KEY
+    if not secret:
+        return "(not set)"
+    if len(secret) <= 12:
+        return "set"
+    return f"{secret[:6]}…{secret[-4:]} (len={len(secret)})"
+

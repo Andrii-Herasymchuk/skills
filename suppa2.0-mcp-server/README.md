@@ -7,7 +7,7 @@ MCP (Model Context Protocol) server for the [Suppa platform](https://modern.supp
 - **API key stays local** — never sent to the AI agent, stored only in `.env`
 - **Works with any MCP client** — Claude Desktop, VS Code Copilot, Cursor, Windsurf, etc.
 - **No CORS/proxy issues** — runs locally, makes direct HTTPS calls to Suppa
-- **40+ tools** covering Tasks, Documents, Entity schema, and Forms
+- **50+ tools** covering Tasks, Documents, Entity schema, Forms, and 1.0→2.0 migration
 
 ## Quick Start
 
@@ -20,6 +20,8 @@ cd suppa2.0-mcp-server
 pip install -e .
 ```
 
+This installs a `suppa-mcp` command that any MCP client can launch directly.
+
 Or straight from the repository:
 
 ```bash
@@ -30,21 +32,31 @@ pip install "git+https://git.modern-expo.com/asu/me-development/skills.git#subdi
 
 ```bash
 cp .env.example .env
-# Edit .env and add your SUPPA_API_KEY
+# Edit .env and set SUPPA_API_KEY
+```
+
+Then verify your token and connectivity without any client:
+
+```bash
+suppa-mcp --check
+# OK: connected to https://modern.suppa.me — 139 entities visible.
 ```
 
 ### 3. Connect to your AI agent
 
-**Claude Desktop** — edit `claude_desktop_config.json`:
+Ready-to-copy configs are in [`examples/`](examples). Replace `YOUR_TOKEN_HERE`
+with your Suppa token. All clients use the same `suppa-mcp` command.
+
+**Claude Desktop** — merge [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)
+into `claude_desktop_config.json` (Windows: `%APPDATA%/Claude/`, macOS:
+`~/Library/Application Support/Claude/`):
 ```json
 {
   "mcpServers": {
     "suppa": {
-      "command": "python",
-      "args": ["-m", "suppa_mcp"],
-      "cwd": "C:/path/to/suppa2.0-mcp-server",
+      "command": "suppa-mcp",
       "env": {
-        "SUPPA_API_KEY": "your-token-here",
+        "SUPPA_API_KEY": "YOUR_TOKEN_HERE",
         "SUPPA_BASE_URL": "https://modern.suppa.me"
       }
     }
@@ -52,32 +64,19 @@ cp .env.example .env
 }
 ```
 
-**VS Code Copilot** — create `.vscode/mcp.json` in your workspace:
-```json
-{
-  "servers": {
-    "suppa": {
-      "command": "python",
-      "args": ["-m", "suppa_mcp"],
-      "cwd": "${workspaceFolder}/suppa2.0-mcp-server",
-      "env": {
-        "SUPPA_API_KEY": "your-token-here"
-      }
-    }
-  }
-}
-```
+**VS Code Copilot** — already wired in [`.vscode/mcp.json`](../.vscode/mcp.json);
+it prompts for the token in a masked input. Start the `suppa` server from the
+MCP view.
 
-**Cursor** — Settings → MCP Servers → Add:
-```json
-{
-  "suppa": {
-    "command": "python",
-    "args": ["-m", "suppa_mcp"],
-    "env": { "SUPPA_API_KEY": "your-token-here" }
-  }
-}
-```
+**Cursor / Windsurf / Cline** — use [`examples/cursor_mcp.json`](examples/cursor_mcp.json)
+or [`examples/generic_mcp.json`](examples/generic_mcp.json).
+
+> If a client reports `suppa-mcp` not found, its launcher can't see your Python
+> Scripts dir on PATH. Use the explicit-interpreter fallback
+> [`examples/claude_desktop_config.python-fallback.json`](examples/claude_desktop_config.python-fallback.json)
+> (`command` = full path from `where.exe python`, `args` = `["-m","suppa_mcp"]`,
+> `cwd` = this project).
+
 
 ## Environment Variables
 
@@ -89,7 +88,7 @@ cp .env.example .env
 | `SUPPA_TZ` | `Europe/Kyiv` | Timezone |
 | `SUPPA_TASKS_ENTITY_ID` | `37` | Entity ID for file uploads |
 
-## Available Tools (43 total)
+## Available Tools (51 total)
 
 ### Tasks (16 tools)
 | Tool | Description |
@@ -157,6 +156,11 @@ cp .env.example .env
 | `suppa_add_field_to_form` | Add field to form |
 | `suppa_list_form_field_types` | Field type catalog |
 
+### Migration
+| Tool | Description |
+|------|-------------|
+| `suppa_migrate_entities_from_v1` | Replicate Suppa 1.0 entities/fields into 2.0 (dry-run by default; supports reviewable plan files) |
+
 ## Authentication
 
 The server authenticates with a single bearer token supplied via `SUPPA_API_KEY`:
@@ -179,3 +183,39 @@ python -m suppa_mcp
 # Test with MCP inspector
 mcp dev src/suppa_mcp/server.py
 ```
+
+## Troubleshooting
+
+**`mcp dev` fails with `spawn uv ENOENT`** — the MCP Inspector launches the server
+with [`uv`](https://github.com/astral-sh/uv). Install it and make sure it is on
+your `PATH`, then **restart VS Code** (so the new `PATH` is picked up):
+
+```powershell
+python -m pip install uv
+# add the user Scripts dir to PATH if `uv --version` is not found, e.g.
+#   %APPDATA%\Python\Python3xx\Scripts
+```
+
+**`ModuleNotFoundError: No module named 'typing_extensions'` (or `suppa_mcp`)
+when running `mcp dev`** — you have **multiple Python versions** and the `mcp`
+launcher belongs to a different interpreter than the one where `pip install -e .`
+ran. Check with:
+
+```powershell
+where.exe python   # interpreter that has suppa_mcp installed
+where.exe mcp      # the CLI's interpreter — must be the same Python
+```
+
+Fix by using one interpreter, ideally a project virtual environment:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e .
+mcp dev src/suppa_mcp/server.py
+```
+
+> You do **not** need `uv` or `mcp dev` for normal use — MCP clients (VS Code
+> Copilot, Claude, Cursor) launch the server directly via `python -m suppa_mcp`,
+> as configured in `.vscode/mcp.json`. The inspector is only a debugging tool.
+

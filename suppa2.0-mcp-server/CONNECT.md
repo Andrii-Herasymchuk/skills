@@ -56,6 +56,56 @@ SUPPA_LANG=en
 SUPPA_TZ=Europe/Kyiv
 ```
 
+#### Optional: Suppa 1.0 → 2.0 migration connector
+The `suppa_migrate_entities_from_v1` tool reads entity schemas from a **Suppa 1.0**
+backend and recreates them on this Suppa 2.0 platform. Set these extra variables to
+enable it:
+
+```ini
+SUPPA_V1_BASE_URL=https://sp.modern-expo.com
+# provide one of the two (access token takes priority):
+SUPPA_V1_API_KEY=your-suppa-1.0-api-key
+SUPPA_V1_ACCESS_TOKEN=your-suppa-1.0-access-token
+```
+
+The tool is **dry-run by default** — call it with `dry_run=false` only after
+reviewing the printed plan. It migrates custom entities (set `include_builtin=true`
+to include builtin ones) and creates relation fields in a second pass.
+
+**Recommended reviewable workflow** — generate an entity-list file, inspect/edit it,
+then create the entities in 2.0 from that exact file:
+
+1. Export the plan (no writes to 2.0):
+   `suppa_migrate_entities_from_v1(dry_run=true, output_file="migration_plan.json")`
+2. Open `migration_plan.json` and review the `entities` array and `warnings`
+   (unsupported field types, out-of-set relation targets). Edit if needed.
+3. Create everything in 2.0 from the reviewed file:
+   `suppa_migrate_entities_from_v1(dry_run=false, plan_file="migration_plan.json")`
+
+The plan file structure is:
+
+```jsonc
+{
+  "source": "https://sp.modern-expo.com",
+  "target": "https://modern.suppa.me",
+  "entity_count": 2,
+  "warnings": ["Task.weird: unsupported type 'GeoPoint' — skipped"],
+  "entities": [
+    {
+      "name": "Task",
+      "title": "Task",
+      "title_field_name": "subject",          // verified to exist among scalar_fields
+      "scalar_fields":   [{ "name": "subject", "title": "Subject", "type": "text", "required": false }],
+      "enum_fields":     [{ "name": "status", "title": "Status", "type": "enum",
+                            "enum_name": "Task_status", "values": ["Active", "Done"], "required": true }],
+      "relation_fields": [{ "name": "project", "title": "Project", "type": "relation",
+                            "relation_entity": "Project", "required": false }]
+    }
+  ]
+}
+```
+
+
 ### 2.4 Smoke test (optional)
 ```bash
 python -m suppa_mcp   # should start and wait on stdio (Ctrl+C to exit)

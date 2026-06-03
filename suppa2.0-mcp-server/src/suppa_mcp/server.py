@@ -2,7 +2,7 @@
 
 from mcp.server.fastmcp import FastMCP
 
-from suppa_mcp.tools import tasks, docs, entity, forms
+from suppa_mcp.tools import tasks, docs, entity, forms, migrate
 
 mcp = FastMCP(
     "suppa",
@@ -376,6 +376,40 @@ def suppa_update_record(entity_name: str, record_id: int, fields_json: str) -> s
 def suppa_delete_record(entity_name: str, record_id: int) -> str:
     """Delete a record from any entity."""
     return entity.delete_record(entity_name, record_id)
+
+
+# ---------------------------------------------------------------------------
+# Migration connector (Suppa 1.0 -> Suppa 2.0)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def suppa_migrate_entities_from_v1(
+    dry_run: bool = True,
+    entity_names: str = "",
+    include_builtin: bool = False,
+    skip_relations: bool = False,
+    output_file: str = "",
+    plan_file: str = "",
+) -> str:
+    """Migrate entity schemas (tables + fields + enums) from a Suppa 1.0 backend into this Suppa 2.0 platform.
+
+    Reads entities and their fields from Suppa 1.0 (configured via SUPPA_V1_API_KEY / SUPPA_V1_ACCESS_TOKEN
+    and SUPPA_V1_BASE_URL) and recreates them here. Relations are created in a second pass.
+
+    Recommended workflow:
+      1. Dry run + export:  dry_run=true, output_file="migration_plan.json"  → review/edit the file.
+      2. Execute the file:  dry_run=false, plan_file="migration_plan.json".
+
+    dry_run: when True (default), returns the migration plan without writing anything to 2.0.
+    entity_names: comma-separated 1.0 entity names/aliases to migrate (empty = all).
+    include_builtin: include builtin/system entities (default: custom only).
+    skip_relations: skip relation/foreign-key fields.
+    output_file: write the plan as JSON to this path (for review/editing).
+    plan_file: load the plan from this JSON file instead of reading from Suppa 1.0.
+    """
+    return migrate.migrate_entities(
+        dry_run, entity_names, include_builtin, skip_relations, output_file, plan_file
+    )
 
 
 # ---------------------------------------------------------------------------

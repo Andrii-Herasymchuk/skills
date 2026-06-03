@@ -1,0 +1,12 @@
+{
+  "// note": "Claude Desktop config. Merge the 'suppa' entry into your existing claude_desktop_config.json (Windows: %APPDATA%/Claude/claude_desktop_config.json, macOS: ~/Library/Application Support/Claude/claude_desktop_config.json). Replace YOUR_TOKEN_HERE with your Suppa token.",
+  "mcpServers": {
+    "suppa": {
+      "command": "suppa-mcp",
+      "env": {
+        "SUPPA_API_KEY": "YOUR_TOKEN_HERE",
+        "SUPPA_BASE_URL": "https://modern.suppa.me"
+      }
+    }
+  }
+}
