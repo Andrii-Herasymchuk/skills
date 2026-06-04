@@ -177,12 +177,58 @@ header to `SUPPA_BASE_URL`, and is **never** exposed to the AI agent.
 ## Development
 
 ```bash
-# Run directly
+# Run directly (stdio)
 python -m suppa_mcp
+
+# Verify config + connectivity (no client needed)
+python -m suppa_mcp --check
+
+# Run as a standalone HTTP service
+python -m suppa_mcp --http        # or set SUPPA_MCP_TRANSPORT=http
 
 # Test with MCP inspector
 mcp dev src/suppa_mcp/server.py
 ```
+
+## Always-on HTTP service (Windows)
+
+For Claude Desktop / VS Code you do **not** need this — those clients spawn the
+stdio server on demand and restart it automatically. Use this only when you want
+a **persistent HTTP endpoint** that starts at boot and auto-restarts on crash.
+
+```powershell
+# From an elevated (Administrator) PowerShell:
+cd suppa2.0-mcp-server
+./scripts/install-windows-service.ps1 -Python C:\Python314\python.exe
+```
+
+This registers a Windows service (via [NSSM](https://nssm.cc)) named `SuppaMCP`
+that:
+
+- starts automatically at boot, before login (runs as LocalSystem),
+- restarts automatically if it crashes (3s delay, throttled),
+- logs stdout/stderr to `logs/` with rotation,
+- reads the token from `.env` (never stored in the service config).
+
+Endpoints once running:
+
+| URL | Purpose |
+|-----|---------|
+| `http://127.0.0.1:8000/mcp` | MCP streamable-HTTP endpoint for clients |
+| `http://127.0.0.1:8000/health` | Liveness probe (200 = up) |
+| `http://127.0.0.1:8000/health?deep=1` | Readiness probe (verifies Suppa connectivity) |
+
+Manage it:
+
+```powershell
+Get-Service SuppaMCP
+nssm restart SuppaMCP
+./scripts/uninstall-windows-service.ps1
+```
+
+> **Security:** the HTTP endpoint is **unauthenticated**. Keep `SUPPA_MCP_HOST`
+> at `127.0.0.1` (the default) unless you firewall the port or put an
+> authenticating reverse proxy in front. Never expose it directly to the internet.
 
 ## Troubleshooting
 

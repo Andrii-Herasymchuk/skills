@@ -494,3 +494,48 @@ def suppa_add_field_to_form(
 def suppa_list_form_field_types() -> str:
     """List the available form field types."""
     return forms.list_form_field_types()
+
+
+# ---------------------------------------------------------------------------
+# Health check (HTTP transport only)
+# ---------------------------------------------------------------------------
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request):  # noqa: ANN001
+    """Liveness/readiness probe for monitoring when running over HTTP.
+
+    GET /health         -> liveness: process up + token configured (no upstream call).
+    GET /health?deep=1  -> readiness: also verifies connectivity to Suppa.
+    Returns 200 when healthy, 503 otherwise.
+    """
+    from starlette.responses import JSONResponse
+
+    from suppa_mcp import config
+
+    body: dict = {
+        "service": "suppa-mcp",
+        "base_url": config.BASE_URL,
+        "token_configured": bool(config.API_KEY),
+    }
+
+    if not config.API_KEY:
+        body["status"] = "unconfigured"
+        return JSONResponse(body, status_code=503)
+
+    deep = request.query_params.get("deep") in ("1", "true", "yes")
+    if deep:
+        try:
+            import json as _json
+
+            res = _json.loads(entity.list_entities(""))
+            body["entities_visible"] = len(res) if isinstance(res, list) else None
+            body["status"] = "ok"
+            return JSONResponse(body, status_code=200)
+        except Exception as ex:  # noqa: BLE001
+            body["status"] = "degraded"
+            body["error"] = str(ex)
+            return JSONResponse(body, status_code=503)
+
+    body["status"] = "ok"
+    return JSONResponse(body, status_code=200)
+
