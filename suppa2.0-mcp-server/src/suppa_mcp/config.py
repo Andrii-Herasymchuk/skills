@@ -63,16 +63,6 @@ V1_BASE_URL: str = os.environ.get("SUPPA_V1_BASE_URL", "https://sp.modern-expo.c
 V1_API_KEY: str = os.environ.get("SUPPA_V1_API_KEY") or os.environ.get("SUPPA_V1_TOKEN") or ""
 V1_ACCESS_TOKEN: str = os.environ.get("SUPPA_V1_ACCESS_TOKEN") or ""
 
-# ---------------------------------------------------------------------------
-# MCP transport — stdio (default, for Claude/VS Code) or http (standalone service)
-# ---------------------------------------------------------------------------
-# Valid values: "stdio", "http" (alias for "streamable-http"), "sse".
-TRANSPORT: str = (os.environ.get("SUPPA_MCP_TRANSPORT") or "stdio").strip().lower()
-# Bind address for HTTP transport. Keep 127.0.0.1 unless you add authentication —
-# the HTTP endpoint exposes every tool to anyone who can reach the port.
-HOST: str = os.environ.get("SUPPA_MCP_HOST", "127.0.0.1")
-PORT: int = int(os.environ.get("SUPPA_MCP_PORT", "8000"))
-
 
 def masked_key(value: str = "") -> str:
     """Return a masked preview of a secret for safe logging."""

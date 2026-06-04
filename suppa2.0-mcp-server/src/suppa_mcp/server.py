@@ -496,19 +496,14 @@ def suppa_list_form_field_types() -> str:
     return forms.list_form_field_types()
 
 
-# ---------------------------------------------------------------------------
-# Health check (HTTP transport only)
-# ---------------------------------------------------------------------------
+@mcp.tool()
+def suppa_health_check(deep: bool = True) -> str:
+    """Health check for stdio clients.
 
-@mcp.custom_route("/health", methods=["GET"])
-async def health(request):  # noqa: ANN001
-    """Liveness/readiness probe for monitoring when running over HTTP.
-
-    GET /health         -> liveness: process up + token configured (no upstream call).
-    GET /health?deep=1  -> readiness: also verifies connectivity to Suppa.
-    Returns 200 when healthy, 503 otherwise.
+    - deep=false: configuration-only (token present)
+    - deep=true: configuration + upstream connectivity check
     """
-    from starlette.responses import JSONResponse
+    import json as _json
 
     from suppa_mcp import config
 
@@ -520,22 +515,17 @@ async def health(request):  # noqa: ANN001
 
     if not config.API_KEY:
         body["status"] = "unconfigured"
-        return JSONResponse(body, status_code=503)
+        body["error"] = "SUPPA_API_KEY is not set"
+        return _json.dumps(body, ensure_ascii=False)
 
-    deep = request.query_params.get("deep") in ("1", "true", "yes")
+    body["status"] = "ok"
     if deep:
         try:
-            import json as _json
-
             res = _json.loads(entity.list_entities(""))
             body["entities_visible"] = len(res) if isinstance(res, list) else None
-            body["status"] = "ok"
-            return JSONResponse(body, status_code=200)
         except Exception as ex:  # noqa: BLE001
             body["status"] = "degraded"
             body["error"] = str(ex)
-            return JSONResponse(body, status_code=503)
 
-    body["status"] = "ok"
-    return JSONResponse(body, status_code=200)
+    return _json.dumps(body, ensure_ascii=False)
 
