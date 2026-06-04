@@ -501,6 +501,18 @@ def suppa_list_form_field_types() -> str:
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
+def suppa_login(tenant: str = "") -> str:
+    """Authenticate to a Suppa tenant via Google in your browser.
+
+    Opens a local sign-in page; pick your Google account. The resulting tokens
+    are stored in the OS keychain and refreshed automatically afterwards — you
+    won't need to log in again until the refresh window lapses.
+    tenant: alias / host / URL (default: the active tenant)."""
+    from suppa_mcp import auth
+    return auth.login(tenant)
+
+
+@mcp.tool()
 def suppa_use_tenant(tenant: str) -> str:
     """Switch the active Suppa tenant for this session. Accepts a known alias
     ('testing'), a host ('testing.modern.me'), or a full URL. New tenants are

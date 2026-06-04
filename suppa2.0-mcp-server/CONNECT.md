@@ -45,9 +45,32 @@ pip install -e .
 pip install "git+https://git.modern-expo.com/asu/me-development/skills.git#subdirectory=suppa2.0-mcp-server"
 ```
 
-### 2.3 Provide the token
-Create a `.env` next to the project (it is git‑ignored), **or** pass the value in
-the agent's `env` block (next section).
+### 2.3 Authenticate
+
+There are two ways to provide credentials. **For teams and multiple tenants,
+prefer browser login (A)** — the agent config then holds no secrets and is
+identical for everyone.
+
+#### A. Browser login (recommended, multi-tenant)
+
+Leave `SUPPA_API_KEY` unset. Once connected, ask the agent to **log in**:
+
+- “**Log in to Suppa testing.modern.me**” → runs `suppa_login`, opens a local
+  page, you sign in with Google. Tokens are stored in your **OS keychain** and
+  **refreshed automatically** — you won't log in again until the refresh window
+  lapses (~10 days of inactivity).
+- “**Switch to the prod tenant**” → `suppa_use_tenant`.
+- “**List my Suppa tenants**” → `suppa_list_tenants`.
+
+**One-time admin setup (per Google OAuth client):** add
+`http://localhost:8765` to the client's **Authorized JavaScript origins** in
+Google Cloud (match `SUPPA_MCP_LOGIN_PORT` if you change it). Without this,
+Google Identity Services won't issue a token to the local page.
+
+#### B. Static token (single tenant / CI)
+
+Create a `.env` next to the project (it is git‑ignored), **or** pass the value
+in the agent's `env` block (next section).
 
 ```ini
 SUPPA_API_KEY=your-jwt-or-api-key

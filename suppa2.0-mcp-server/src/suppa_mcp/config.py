@@ -63,6 +63,18 @@ V1_BASE_URL: str = os.environ.get("SUPPA_V1_BASE_URL", "https://sp.modern-expo.c
 V1_API_KEY: str = os.environ.get("SUPPA_V1_API_KEY") or os.environ.get("SUPPA_V1_TOKEN") or ""
 V1_ACCESS_TOKEN: str = os.environ.get("SUPPA_V1_ACCESS_TOKEN") or ""
 
+# ---------------------------------------------------------------------------
+# Google login (browser loopback) — used by suppa_login
+# ---------------------------------------------------------------------------
+# Shared across all tenants (the Suppa product's Google OAuth client). The
+# loopback origin http://localhost:<LOGIN_PORT> must be added to this client's
+# "Authorized JavaScript origins" in Google Cloud for the in-browser flow.
+GOOGLE_CLIENT_ID: str = os.environ.get(
+    "SUPPA_GOOGLE_CLIENT_ID",
+    "294101885657-gl7ee19of4e2h5g8fj99q21ct74l0etg.apps.googleusercontent.com",
+)
+LOGIN_PORT: int = int(os.environ.get("SUPPA_MCP_LOGIN_PORT", "8765"))
+
 
 def masked_key(value: str = "") -> str:
     """Return a masked preview of a secret for safe logging."""

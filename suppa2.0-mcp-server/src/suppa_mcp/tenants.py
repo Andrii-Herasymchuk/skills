@@ -113,9 +113,23 @@ def set_active(ctx: TenantContext) -> None:
     _active.set(ctx)
 
 
+def activate(base_url: str, host: str) -> TenantContext:
+    """Build a context for ``base_url``/``host`` and make it the active tenant."""
+    env_fallback = config.API_KEY if host == _default_host() else ""
+    ctx = _context_for(base_url, host, env_fallback=env_fallback)
+    set_active(ctx)
+    return ctx
+
+
 def ensure_valid(ctx: TenantContext) -> None:
-    """Refresh the access token if missing or near expiry. No-op until Phase 2."""
-    return None
+    """Refresh the tenant's access token if it is missing or near expiry.
+
+    Delegates to the auth layer (lazily imported to avoid an import cycle).
+    No-op for tenants with no stored session (e.g. the env-token default).
+    """
+    from suppa_mcp import auth
+
+    auth.maybe_refresh(ctx)
 
 
 # --------------------------------------------------------------------------
@@ -186,7 +200,7 @@ def use_tenant(name: str) -> str:
     if host != _default_host():
         registry.add(alias, base_url, host)
 
-    set_active(_context_for(base_url, host, env_fallback=config.API_KEY if host == _default_host() else ""))
+    activate(base_url, host)
     authed = _is_authenticated(host)
     return json.dumps(
         {
