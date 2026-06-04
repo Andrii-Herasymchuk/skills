@@ -5,20 +5,32 @@ import urllib.request
 import urllib.error
 from typing import Any
 
-from suppa_mcp import config
+from suppa_mcp import tenants
+from suppa_mcp.tenants import TenantContext
 
 
-def _headers(extra: dict | None = None) -> dict[str, str]:
+def _headers(ctx: TenantContext, token: str, extra: dict | None = None) -> dict[str, str]:
     h = {
-        "Authorization": f"Bearer {config.API_KEY}",
+        # The platform authenticates the browser via the accessToken cookie and
+        # also accepts a Bearer header. We send both: cookie is the preferred
+        # path, Bearer keeps legacy API-key setups working.
+        "Cookie": f"accessToken={token}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/json, text/plain, */*",
-        "x-current-language": config.LANG,
-        "x-timezone": config.TZ,
+        "x-current-language": ctx.lang,
+        "x-timezone": ctx.tz,
         "x-view-mode": "view",
     }
     if extra:
         h.update(extra)
     return h
+
+
+def _no_token_error(ctx: TenantContext) -> RuntimeError:
+    return RuntimeError(
+        f"No Suppa credentials for tenant '{ctx.host}'. "
+        "Set SUPPA_API_KEY (env/.env) or authenticate with suppa_login."
+    )
 
 
 def make_request(
@@ -29,12 +41,15 @@ def make_request(
     timeout: int = 60,
     extra_headers: dict | None = None,
 ) -> Any:
-    """Make an HTTP request to Suppa API. Returns parsed JSON or None."""
-    if not config.API_KEY:
-        raise RuntimeError("SUPPA_API_KEY environment variable is not set")
+    """Make an HTTP request to the active tenant's Suppa API. Returns parsed JSON or None."""
+    ctx = tenants.current()
+    tenants.ensure_valid(ctx)
+    token = ctx.get_token()
+    if not token:
+        raise _no_token_error(ctx)
 
-    url = f"{config.BASE_URL}{path}" if path.startswith("/") else path
-    hdrs = _headers(extra_headers)
+    url = f"{ctx.base_url}{path}" if path.startswith("/") else path
+    hdrs = _headers(ctx, token, extra_headers)
 
     data = None
     if body is not None:
@@ -74,11 +89,14 @@ def make_request_raw_bytes(
     timeout: int = 120,
 ) -> Any:
     """Make a raw-bytes request (for multipart uploads)."""
-    if not config.API_KEY:
-        raise RuntimeError("SUPPA_API_KEY environment variable is not set")
+    ctx = tenants.current()
+    tenants.ensure_valid(ctx)
+    token = ctx.get_token()
+    if not token:
+        raise _no_token_error(ctx)
 
-    url = f"{config.BASE_URL}{path}" if path.startswith("/") else path
-    hdrs = _headers({"Content-Type": content_type})
+    url = f"{ctx.base_url}{path}" if path.startswith("/") else path
+    hdrs = _headers(ctx, token, {"Content-Type": content_type})
 
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:

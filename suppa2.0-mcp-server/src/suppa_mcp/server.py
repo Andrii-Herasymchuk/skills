@@ -505,17 +505,19 @@ def suppa_health_check(deep: bool = True) -> str:
     """
     import json as _json
 
-    from suppa_mcp import config
+    from suppa_mcp import tenants
 
+    ctx = tenants.current()
     body: dict = {
         "service": "suppa-mcp",
-        "base_url": config.BASE_URL,
-        "token_configured": bool(config.API_KEY),
+        "tenant": ctx.host,
+        "base_url": ctx.base_url,
+        "token_configured": bool(ctx.get_token()),
     }
 
-    if not config.API_KEY:
+    if not ctx.get_token():
         body["status"] = "unconfigured"
-        body["error"] = "SUPPA_API_KEY is not set"
+        body["error"] = "No credentials for this tenant — set SUPPA_API_KEY or run suppa_login"
         return _json.dumps(body, ensure_ascii=False)
 
     body["status"] = "ok"

@@ -6,27 +6,29 @@ __version__ = "1.0.0"
 
 
 def _banner() -> str:
-    from suppa_mcp import config
+    from suppa_mcp import config, tenants
+    ctx = tenants.current()
     return (
-        f"suppa-mcp v{__version__} | base={config.BASE_URL} "
-        f"| key={config.masked_key()} | lang={config.LANG} tz={config.TZ}"
+        f"suppa-mcp v{__version__} | tenant={ctx.host} base={ctx.base_url} "
+        f"| key={config.masked_key(ctx.get_token())} | lang={ctx.lang} tz={ctx.tz}"
     )
 
 
 def _check() -> int:
     """Print resolved config and verify the API token by calling the platform."""
-    from suppa_mcp import config
+    from suppa_mcp import tenants
     from suppa_mcp.tools import entity
 
     print(_banner())
-    if not config.API_KEY:
-        print("ERROR: SUPPA_API_KEY is not set. Add it to .env or the client env block.")
+    ctx = tenants.current()
+    if not ctx.get_token():
+        print("ERROR: no credentials for this tenant. Set SUPPA_API_KEY in .env / the client env block.")
         return 1
     try:
         import json
         res = json.loads(entity.list_entities(""))
         n = len(res) if isinstance(res, list) else "?"
-        print(f"OK: connected to {config.BASE_URL} — {n} entities visible.")
+        print(f"OK: connected to {ctx.base_url} — {n} entities visible.")
         return 0
     except Exception as ex:  # noqa: BLE001
         print(f"ERROR: could not reach Suppa: {ex}")
