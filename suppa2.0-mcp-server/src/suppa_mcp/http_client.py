@@ -11,16 +11,17 @@ from suppa_mcp.tenants import TenantContext
 
 def _headers(ctx: TenantContext, token: str, extra: dict | None = None) -> dict[str, str]:
     h = {
-        # The platform authenticates the browser via the accessToken cookie and
-        # also accepts a Bearer header. We send both: cookie is the preferred
-        # path, Bearer keeps legacy API-key setups working.
-        "Cookie": f"accessToken={token}",
         "Authorization": f"Bearer {token}",
         "Accept": "application/json, text/plain, */*",
         "x-current-language": ctx.lang,
         "x-timezone": ctx.tz,
         "x-view-mode": "view",
     }
+    # The platform authenticates the browser via the accessToken cookie (its
+    # preferred path). Send it only for JWTs — putting a non-JWT API key in the
+    # cookie can make the server reject it, so those keep the Bearer-only path.
+    if token.count(".") == 2:
+        h["Cookie"] = f"accessToken={token}"
     if extra:
         h.update(extra)
     return h

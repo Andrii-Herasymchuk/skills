@@ -15,7 +15,7 @@ import urllib.request
 import urllib.error
 from typing import Any, Optional
 
-from suppa_mcp import config
+from suppa_mcp import config, tenants
 from suppa_mcp.tools import entity as entity_tools
 from suppa_mcp.utils import json_response
 
@@ -245,7 +245,7 @@ def _build_plan(
 
     return {
         "source": config.V1_BASE_URL,
-        "target": config.BASE_URL,
+        "target": tenants.current().base_url,
         "entity_count": len(plan_entities),
         "entities": plan_entities,
         "warnings": warnings,
