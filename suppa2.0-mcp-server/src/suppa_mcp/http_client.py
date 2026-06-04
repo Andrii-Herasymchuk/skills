@@ -34,6 +34,48 @@ def _no_token_error(ctx: TenantContext) -> RuntimeError:
     )
 
 
+def _send_with_reauth(ctx, build_headers, method, url, data, timeout, *, unwrap: bool) -> Any:
+    """Send the request; on HTTP 401 refresh the token once and retry.
+
+    A 401 means the access token is invalid regardless of what our local clock
+    thought — so we force a refresh and retry exactly once before surfacing the
+    error. This makes requests resilient to clock skew and server-side early
+    token invalidation, on top of the proactive ``ensure_valid`` refresh.
+    """
+    for attempt in (0, 1):
+        token = ctx.get_token()
+        if not token:
+            raise _no_token_error(ctx)
+        req = urllib.request.Request(url, data=data, headers=build_headers(token), method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                if not raw or not raw.strip():
+                    return None
+                result = json.loads(raw)
+                if unwrap and isinstance(result, dict):
+                    for key in ("data", "rows", "items", "result"):
+                        if key in result and len(result) <= 3:
+                            return result[key]
+                return result
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and attempt == 0 and tenants.reauth(ctx):
+                continue  # token refreshed — retry once
+            error_body = ""
+            try:
+                error_body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if e.code == 401:
+                raise RuntimeError(
+                    f"HTTP 401 for tenant '{ctx.host}': session could not be refreshed. "
+                    f"Run suppa_login. {error_body}"
+                ) from e
+            raise RuntimeError(f"HTTP {e.code} {e.reason}: {error_body}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Connection error: {e.reason}") from e
+
+
 def make_request(
     method: str,
     path: str,
@@ -45,40 +87,17 @@ def make_request(
     """Make an HTTP request to the active tenant's Suppa API. Returns parsed JSON or None."""
     ctx = tenants.current()
     tenants.ensure_valid(ctx)
-    token = ctx.get_token()
-    if not token:
-        raise _no_token_error(ctx)
-
     url = f"{ctx.base_url}{path}" if path.startswith("/") else path
-    hdrs = _headers(ctx, token, extra_headers)
 
     data = None
+    extra = dict(extra_headers or {})
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        hdrs["Content-Type"] = "application/json; charset=UTF-8"
+        extra["Content-Type"] = "application/json; charset=UTF-8"
 
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            if not raw or raw.strip() == "":
-                return None
-            result = json.loads(raw)
-            # Unwrap common response wrappers
-            if isinstance(result, dict):
-                for key in ("data", "rows", "items", "result"):
-                    if key in result and len(result) <= 3:
-                        return result[key]
-            return result
-    except urllib.error.HTTPError as e:
-        error_body = ""
-        try:
-            error_body = e.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code} {e.reason}: {error_body}") from e
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"Connection error: {e.reason}") from e
+    return _send_with_reauth(
+        ctx, lambda t: _headers(ctx, t, extra), method, url, data, timeout, unwrap=True
+    )
 
 
 def make_request_raw_bytes(
@@ -92,27 +111,12 @@ def make_request_raw_bytes(
     """Make a raw-bytes request (for multipart uploads)."""
     ctx = tenants.current()
     tenants.ensure_valid(ctx)
-    token = ctx.get_token()
-    if not token:
-        raise _no_token_error(ctx)
-
     url = f"{ctx.base_url}{path}" if path.startswith("/") else path
-    hdrs = _headers(ctx, token, {"Content-Type": content_type})
 
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            if not raw:
-                return None
-            return json.loads(raw)
-    except urllib.error.HTTPError as e:
-        error_body = ""
-        try:
-            error_body = e.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code} {e.reason}: {error_body}") from e
+    return _send_with_reauth(
+        ctx, lambda t: _headers(ctx, t, {"Content-Type": content_type}),
+        method, url, data, timeout, unwrap=False,
+    )
 
 
 # ---------------------------------------------------------------------------

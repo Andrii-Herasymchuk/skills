@@ -86,13 +86,6 @@ def _default_context() -> TenantContext:
     return _context_for(config.BASE_URL, _default_host(), env_fallback=config.API_KEY)
 
 
-def _is_authenticated(host: str) -> bool:
-    creds = store.load(host)
-    if creds and creds.access_token:
-        return True
-    return host == _default_host() and bool(config.API_KEY)
-
-
 # --------------------------------------------------------------------------
 # Active tenant
 # --------------------------------------------------------------------------
@@ -132,36 +125,44 @@ def ensure_valid(ctx: TenantContext) -> None:
     auth.maybe_refresh(ctx)
 
 
+def reauth(ctx: TenantContext) -> bool:
+    """Force a token refresh (used after a 401). Returns True on success."""
+    from suppa_mcp import auth
+
+    return auth.force_refresh(ctx)
+
+
 # --------------------------------------------------------------------------
-# Resolution + registration (used by switching tools and, later, by login)
+# Resolution + registration
 # --------------------------------------------------------------------------
 
 def resolve(name: str) -> Optional[tuple[str, str, str]]:
     """Resolve a user-supplied tenant name to ``(base_url, host, alias)``.
 
-    Accepts: a known alias, a known/explicit host (``testing.modern.me``), or a
-    full URL. Returns ``None`` if a bare unknown word can't be turned into a host.
+    Accepts a known host, a known alias, the env default, or an explicit
+    host/URL. Returns ``None`` if a bare unknown word can't be turned into a host.
     """
     name = (name or "").strip()
     if not name:
         return None
 
-    reg = registry.load()
-    if name in reg:
-        info = reg[name]
-        return info["base_url"], info["host"], name
+    reg = registry.load()  # {host: {"alias", "base_url"}}
 
-    # Match the env default by host or its alias.
+    # Exact known host.
+    if name in reg:
+        return reg[name]["base_url"], name, reg[name]["alias"]
+
+    # The env default by host or its alias.
     dhost = _default_host()
     if name in (dhost, _alias_of(dhost), "default"):
         return config.BASE_URL, dhost, _alias_of(dhost)
 
-    # Match a registered host (or its first-label alias).
-    for alias, info in reg.items():
-        if name in (info["host"], _alias_of(info["host"])):
-            return info["base_url"], info["host"], alias
+    # Known alias.
+    for host, info in reg.items():
+        if name == info["alias"]:
+            return info["base_url"], host, info["alias"]
 
-    # Treat as an explicit URL or host.
+    # Explicit URL or host.
     if "://" in name:
         host = _host_of(name)
         return name.rstrip("/"), host, _alias_of(host)
@@ -175,8 +176,25 @@ def register(base_url: str, host: str = "") -> tuple[str, str]:
     """Add a tenant to the registry. Returns ``(alias, host)``."""
     host = host or _host_of(base_url)
     alias = _alias_of(host)
-    registry.add(alias, base_url, host)
+    registry.add(host, alias, base_url)
     return alias, host
+
+
+def _session_status(host: str) -> dict:
+    """Auth + expiry status for a host, for display in list_tenants."""
+    import time
+
+    creds = store.load(host)
+    if creds and creds.access_token:
+        exp = creds.refresh_exp or 0.0
+        return {
+            "authenticated": True,
+            "needs_login": bool(exp) and time.time() >= exp,
+            "session_expires_at": exp or None,
+        }
+    if host == _default_host() and config.API_KEY:
+        return {"authenticated": True, "needs_login": False, "session_expires_at": None}
+    return {"authenticated": False, "needs_login": True, "session_expires_at": None}
 
 
 # --------------------------------------------------------------------------
@@ -186,11 +204,12 @@ def register(base_url: str, host: str = "") -> tuple[str, str]:
 def use_tenant(name: str) -> str:
     resolved = resolve(name)
     if resolved is None:
+        known = [info["alias"] for info in registry.load().values()] or [_alias_of(_default_host())]
         return json.dumps(
             {
                 "error": f"Unknown tenant '{name}'. Pass a known alias, a host "
                 "(e.g. 'testing.modern.me'), or a full URL.",
-                "known": list(registry.load().keys()) or [_alias_of(_default_host())],
+                "known": known,
             },
             ensure_ascii=False,
         )
@@ -198,17 +217,17 @@ def use_tenant(name: str) -> str:
     base_url, host, alias = resolved
     # Persist non-default tenants so they show up next time.
     if host != _default_host():
-        registry.add(alias, base_url, host)
+        registry.add(host, alias, base_url)
 
     activate(base_url, host)
-    authed = _is_authenticated(host)
+    status = _session_status(host)
     return json.dumps(
         {
             "active": alias,
             "host": host,
             "base_url": base_url,
-            "authenticated": authed,
-            "hint": None if authed else "Not authenticated — run suppa_login for this tenant.",
+            **status,
+            "hint": None if status["authenticated"] else "Run suppa_login to authenticate this tenant.",
         },
         ensure_ascii=False,
     )
@@ -219,34 +238,26 @@ def list_tenants() -> str:
     rows: list[dict] = []
     seen: set[str] = set()
 
+    def row(alias: str, host: str, base_url: str, default: bool) -> dict:
+        return {
+            "alias": alias,
+            "host": host,
+            "base_url": base_url,
+            "active": host == active_host,
+            "default": default,
+            **_session_status(host),
+        }
+
     # Always surface the env default first.
     dhost = _default_host()
-    rows.append(
-        {
-            "alias": _alias_of(dhost),
-            "host": dhost,
-            "base_url": config.BASE_URL,
-            "authenticated": _is_authenticated(dhost),
-            "active": dhost == active_host,
-            "default": True,
-        }
-    )
+    rows.append(row(_alias_of(dhost), dhost, config.BASE_URL, True))
     seen.add(dhost)
 
-    for alias, info in registry.load().items():
-        if info["host"] in seen:
+    for host, info in registry.load().items():
+        if host in seen:
             continue
-        seen.add(info["host"])
-        rows.append(
-            {
-                "alias": alias,
-                "host": info["host"],
-                "base_url": info["base_url"],
-                "authenticated": _is_authenticated(info["host"]),
-                "active": info["host"] == active_host,
-                "default": False,
-            }
-        )
+        seen.add(host)
+        rows.append(row(info["alias"], host, info["base_url"], False))
 
     return json.dumps({"tenants": rows, "keychain_available": store.available()}, ensure_ascii=False)
 

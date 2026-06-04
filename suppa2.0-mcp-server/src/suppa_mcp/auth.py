@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import json
+import secrets
 import threading
 import time
 import urllib.error
@@ -183,6 +184,27 @@ def maybe_refresh(ctx) -> None:
         _do_refresh(ctx.base_url, ctx.host, creds)
 
 
+def force_refresh(ctx) -> bool:
+    """Refresh now regardless of local expiry (called after a 401). Returns success.
+
+    Robust to clock skew and server-side early invalidation: even if our local
+    clock thinks the access token is valid, a 401 means it isn't — so we refresh
+    unconditionally (single-flight) and let the caller retry.
+    """
+    creds = store.load(ctx.host)
+    if not creds or _refresh_dead(creds):
+        return False
+    with _lock_for(ctx.host):
+        creds = store.load(ctx.host)
+        if not creds or _refresh_dead(creds):
+            return False
+        try:
+            _do_refresh(ctx.base_url, ctx.host, creds)
+            return True
+        except Exception:  # noqa: BLE001 — caller surfaces the original 401 if this fails
+            return False
+
+
 def _do_refresh(base_url: str, host: str, creds: Credentials) -> Credentials:
     body, cookies = _post(base_url + REFRESH_PATH, cookie=f"refreshToken={creds.refresh_token}")
     new = _extract_credentials(body, cookies)
@@ -216,7 +238,7 @@ align-items:center;justify-content:center;height:100vh;margin:0;gap:1.5rem}
 function onCred(resp){
   document.getElementById('msg').textContent='Signing in…';
   fetch('/callback',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({credential:resp.credential})})
+    body:JSON.stringify({credential:resp.credential,state:"__STATE__"})})
    .then(r=>r.text()).then(t=>{document.body.innerHTML=
      '<h2>'+t+'</h2><p>You can close this tab and return to your agent.</p>';});
 }
@@ -230,7 +252,12 @@ def _browser_google_login(host: str, timeout: int = 180) -> str:
 
     holder: dict[str, str] = {}
     done = threading.Event()
-    page = _LOGIN_HTML.replace("__CLIENT_ID__", config.GOOGLE_CLIENT_ID).replace("__HOST__", host)
+    state = secrets.token_urlsafe(24)  # CSRF guard: a foreign tab can't forge a callback
+    page = (
+        _LOGIN_HTML.replace("__CLIENT_ID__", config.GOOGLE_CLIENT_ID)
+        .replace("__HOST__", host)
+        .replace("__STATE__", state)
+    )
     port = config.LOGIN_PORT
 
     class Handler(BaseHTTPRequestHandler):
@@ -250,7 +277,10 @@ def _browser_google_login(host: str, timeout: int = 180) -> str:
             except Exception:  # noqa: BLE001
                 data = {}
             cred = data.get("credential", "")
-            if cred:
+            if data.get("state") != state:
+                holder["error"] = "state mismatch (possible CSRF) — login rejected"
+                msg = "Login rejected."
+            elif cred:
                 holder["id_token"] = cred
                 msg = "Signed in successfully."
             else:
