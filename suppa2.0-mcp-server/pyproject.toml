@@ -3,7 +3,7 @@ name = "suppa2.0-mcp-server"
 version = "1.0.0"
 description = "MCP server for the Suppa platform (modern.suppa.me) — Tasks, Docs, Entities, Forms"
 requires-python = ">=3.10"
-dependencies = ["mcp[cli]>=1.0.0"]
+dependencies = ["mcp[cli]>=1.0.0", "keyring>=24.0.0"]
 
 [project.scripts]
 suppa-mcp = "suppa_mcp:main"

@@ -496,6 +496,33 @@ def suppa_list_form_field_types() -> str:
     return forms.list_form_field_types()
 
 
+# ---------------------------------------------------------------------------
+# Multi-tenant — switch between Suppa instances (modern.suppa.me, testing.…)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def suppa_use_tenant(tenant: str) -> str:
+    """Switch the active Suppa tenant for this session. Accepts a known alias
+    ('testing'), a host ('testing.modern.me'), or a full URL. New tenants are
+    remembered. Subsequent tool calls hit the selected tenant."""
+    from suppa_mcp import tenants
+    return tenants.use_tenant(tenant)
+
+
+@mcp.tool()
+def suppa_list_tenants() -> str:
+    """List known Suppa tenants — which one is active and whether each is authenticated."""
+    from suppa_mcp import tenants
+    return tenants.list_tenants()
+
+
+@mcp.tool()
+def suppa_logout(tenant: str = "") -> str:
+    """Remove stored keychain credentials for a tenant (default: the active one)."""
+    from suppa_mcp import tenants
+    return tenants.logout(tenant)
+
+
 @mcp.tool()
 def suppa_health_check(deep: bool = True) -> str:
     """Health check for stdio clients.
