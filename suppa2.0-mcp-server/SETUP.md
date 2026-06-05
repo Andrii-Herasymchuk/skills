@@ -98,12 +98,23 @@ Claude Desktop → **Settings → Developer → Edit Config**. This opens
 
 Then fully quit and reopen Claude Desktop (on macOS, **Cmd+Q**).
 
+> **Recommended: use the absolute path to `uvx`.** Claude Desktop (a GUI app)
+> doesn't inherit your shell `PATH`, so a bare `"uvx"` often isn't found —
+> especially on macOS where uv lives in `/opt/homebrew/bin` or `~/.local/bin`.
+> Run `which uvx` (macOS/Linux) or `(Get-Command uvx).Source` (Windows) and use
+> that full path as `command`:
+>
+> ```json
+> { "mcpServers": { "suppa": { "command": "/opt/homebrew/bin/uvx", "args": ["suppa-mcp"] } } }
+> ```
+>
+> On Windows escape backslashes (`C:\\Users\\you\\.local\\bin\\uvx.exe`).
+>
 > If you already have other servers, add `"suppa": {…}` inside the existing
 > `"mcpServers"` object — don't overwrite the file.
 >
 > **From-source install instead?** Point at the venv Python from step 1:
-> `"command": "<…/.venv/…/python>", "args": ["-m", "suppa_mcp"]`
-> (on Windows escape backslashes as `\\`).
+> `"command": "<…/.venv/…/python>", "args": ["-m", "suppa_mcp"]`.
 
 After restart you should see the **suppa** tools (57 of them) in the tool
 picker / via `/mcp`.
