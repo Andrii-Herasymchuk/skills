@@ -231,11 +231,39 @@ def test_legacy_registry_migration():
           "prod.modern.me" in reg and reg["prod.modern.me"]["alias"] == "prod")
 
 
+def test_diagnostics():
+    reset()
+    tenants.register("https://testing.modern.me", "testing.modern.me")
+    store.save("testing.modern.me", Credentials(jwt(time.time() + 9999), "r",
+                                                time.time() + 9999, time.time() + 99999))
+
+    # Patch the connectivity probe's underlying call.
+    from suppa_mcp.tools import entity
+    orig = entity.list_entities
+    entity.list_entities = lambda search="": '[{"id":1},{"id":2}]'
+    try:
+        report = json.loads(tenants.diagnostics(deep=True))
+    finally:
+        entity.list_entities = orig
+
+    env = report["environment"]
+    check("diagnostics reports environment", "keychain_available" in env and "login_origin" in env)
+    check("diagnostics lists default + registered", report["summary"]["total"] == 2)
+    row = next(t for t in report["tenants"] if t["host"] == "testing.modern.me")
+    check("diagnostics probes tenant connectivity", row["connectivity"]["ok"] is True)
+    check("diagnostics counts entities", row["connectivity"]["entities_visible"] == 2)
+
+    # Non-deep skips connectivity.
+    shallow = json.loads(tenants.diagnostics(deep=False))
+    check("non-deep skips connectivity", "connectivity" not in shallow["tenants"][0])
+
+
 def main():
     for fn in [
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
         test_relogin_required, test_no_session_noop, test_force_refresh, test_401_retry,
         test_header_cookie_rule, test_resolution_and_registry, test_legacy_registry_migration,
+        test_diagnostics,
     ]:
         fn()
     passed = sum(1 for _, ok in _results if ok)

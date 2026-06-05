@@ -536,6 +536,19 @@ def suppa_logout(tenant: str = "") -> str:
 
 
 @mcp.tool()
+def suppa_diagnostics(deep: bool = True) -> str:
+    """Validate the whole multi-tenant setup in one report.
+
+    Checks environment prerequisites (keychain backend, Google client id, login
+    origin to whitelist, registry) and, per known tenant, its registration,
+    stored credentials, expiry and — when deep=true — a live authenticated call
+    that also exercises token refresh. Use this to confirm tenants are
+    configured correctly. Returns JSON with a status, per-tenant rows, and warnings."""
+    from suppa_mcp import tenants
+    return tenants.diagnostics(deep)
+
+
+@mcp.tool()
 def suppa_health_check(deep: bool = True) -> str:
     """Health check for stdio clients.
 

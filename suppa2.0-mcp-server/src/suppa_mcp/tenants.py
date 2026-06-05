@@ -233,13 +233,24 @@ def use_tenant(name: str) -> str:
     )
 
 
+def _all_tenants() -> list[tuple[str, str, str, bool]]:
+    """Every known tenant as ``(alias, host, base_url, is_default)`` — env
+    default first, then registered ones, de-duplicated by host."""
+    dhost = _default_host()
+    out: list[tuple[str, str, str, bool]] = [(_alias_of(dhost), dhost, config.BASE_URL, True)]
+    seen = {dhost}
+    for host, info in registry.load().items():
+        if host in seen:
+            continue
+        seen.add(host)
+        out.append((info["alias"], host, info["base_url"], False))
+    return out
+
+
 def list_tenants() -> str:
     active_host = current().host
-    rows: list[dict] = []
-    seen: set[str] = set()
-
-    def row(alias: str, host: str, base_url: str, default: bool) -> dict:
-        return {
+    rows = [
+        {
             "alias": alias,
             "host": host,
             "base_url": base_url,
@@ -247,18 +258,8 @@ def list_tenants() -> str:
             "default": default,
             **_session_status(host),
         }
-
-    # Always surface the env default first.
-    dhost = _default_host()
-    rows.append(row(_alias_of(dhost), dhost, config.BASE_URL, True))
-    seen.add(dhost)
-
-    for host, info in registry.load().items():
-        if host in seen:
-            continue
-        seen.add(host)
-        rows.append(row(info["alias"], host, info["base_url"], False))
-
+        for alias, host, base_url, default in _all_tenants()
+    ]
     return json.dumps({"tenants": rows, "keychain_available": store.available()}, ensure_ascii=False)
 
 
@@ -279,4 +280,84 @@ def logout(name: str = "") -> str:
             "note": "Keychain credentials cleared." if removed else "No stored credentials to remove.",
         },
         ensure_ascii=False,
+    )
+
+
+# --------------------------------------------------------------------------
+# Diagnostics — verify the whole multi-tenant setup in one shot
+# --------------------------------------------------------------------------
+
+def _probe(base_url: str, host: str) -> dict:
+    """Make a cheap authenticated call against one tenant; report ok/error.
+
+    Activates the tenant for the duration (so the normal auth/refresh path
+    runs) and lets ``diagnostics`` restore the previous active tenant.
+    """
+    from suppa_mcp.tools import entity  # lazy: avoids an import cycle
+
+    env_fallback = config.API_KEY if host == _default_host() else ""
+    set_active(_context_for(base_url, host, env_fallback=env_fallback))
+    try:
+        res = json.loads(entity.list_entities(""))
+        return {"ok": True, "entities_visible": len(res) if isinstance(res, list) else None}
+    except Exception as ex:  # noqa: BLE001
+        return {"ok": False, "error": str(ex)[:300]}
+
+
+def diagnostics(deep: bool = True) -> str:
+    """Validate the multi-tenant configuration. Returns a JSON report.
+
+    - environment: keychain backend, Google client, login port, registry.
+    - per tenant: registration, stored credentials, expiry, and (deep=True) a
+      live authenticated call that also exercises token refresh.
+    """
+    environment = {
+        "keychain_available": store.available(),
+        "google_client_id_set": bool(config.GOOGLE_CLIENT_ID),
+        "login_origin": f"http://localhost:{config.LOGIN_PORT}",
+        "login_origin_hint": "Add this to the Google OAuth client's Authorized JavaScript origins.",
+        "registry_path": str(registry._path()),
+        "registry_exists": registry._path().is_file(),
+        "default_base_url": config.BASE_URL,
+        "default_env_token": bool(config.API_KEY),
+    }
+
+    saved = current()
+    tenants_report: list[dict] = []
+    try:
+        for alias, host, base_url, default in _all_tenants():
+            row = {
+                "alias": alias,
+                "host": host,
+                "base_url": base_url,
+                "default": default,
+                **_session_status(host),
+            }
+            if deep:
+                row["connectivity"] = _probe(base_url, host)
+            tenants_report.append(row)
+    finally:
+        set_active(saved)
+
+    warnings: list[str] = []
+    if not environment["keychain_available"]:
+        warnings.append("No OS keychain backend — install 'keyring' to store tokens (env token still works).")
+    for t in tenants_report:
+        if t["needs_login"]:
+            warnings.append(f"{t['host']}: not authenticated — run suppa_login.")
+        elif deep and not t.get("connectivity", {}).get("ok", True):
+            warnings.append(f"{t['host']}: connectivity failed — {t['connectivity'].get('error', '')[:120]}")
+
+    healthy = sum(1 for t in tenants_report if not t["needs_login"]
+                  and (not deep or t.get("connectivity", {}).get("ok")))
+    return json.dumps(
+        {
+            "status": "ok" if not warnings else "issues",
+            "environment": environment,
+            "tenants": tenants_report,
+            "summary": {"total": len(tenants_report), "healthy": healthy},
+            "warnings": warnings,
+        },
+        ensure_ascii=False,
+        indent=2,
     )
