@@ -73,7 +73,7 @@ GOOGLE_CLIENT_ID: str = os.environ.get(
     "SUPPA_GOOGLE_CLIENT_ID",
     "294101885657-gl7ee19of4e2h5g8fj99q21ct74l0etg.apps.googleusercontent.com",
 )
-LOGIN_PORT: int = int(os.environ.get("SUPPA_MCP_LOGIN_PORT", "8765"))
+LOGIN_PORT: int = int(os.environ.get("SUPPA_MCP_LOGIN_PORT", "8080"))
 
 
 def masked_key(value: str = "") -> str:

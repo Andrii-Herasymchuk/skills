@@ -63,7 +63,7 @@ Leave `SUPPA_API_KEY` unset. Once connected, ask the agent to **log in**:
 - “**List my Suppa tenants**” → `suppa_list_tenants`.
 
 **One-time admin setup (per Google OAuth client):** add
-`http://localhost:8765` to the client's **Authorized JavaScript origins** in
+`http://localhost:8080` to the client's **Authorized JavaScript origins** in
 Google Cloud (match `SUPPA_MCP_LOGIN_PORT` if you change it). Without this,
 Google Identity Services won't issue a token to the local page.
 

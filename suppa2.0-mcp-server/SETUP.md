@@ -143,7 +143,7 @@ report looks like:
   "environment": {
     "keychain_available": true,
     "google_client_id_set": true,
-    "login_origin": "http://localhost:8765",
+    "login_origin": "http://localhost:8080",
     "default_env_token": false
   },
   "tenants": [
@@ -167,7 +167,7 @@ OAuth client**, an admin must add the loopback origin to the client's
 **Authorized JavaScript origins** in Google Cloud:
 
 ```text
-http://localhost:8765
+http://localhost:8080
 ```
 
 (Match `SUPPA_MCP_LOGIN_PORT` if you change the port.) This is done once at the
@@ -202,7 +202,7 @@ Set these in the client's `env` block only if you need them; none are required.
 | `SUPPA_BASE_URL`         | `https://modern.suppa.me` | Default tenant host                                                                      |
 | `SUPPA_LANG`             | `en`                      | `x-current-language` (`en`/`uk`)                                                         |
 | `SUPPA_TZ`               | `Europe/Kyiv`             | `x-timezone`                                                                             |
-| `SUPPA_MCP_LOGIN_PORT`   | `8765`                    | Local login-page port (must match the Google origin)                                     |
+| `SUPPA_MCP_LOGIN_PORT`   | `8080`                    | Local login-page port (must match the Google origin)                                     |
 | `SUPPA_GOOGLE_CLIENT_ID` | (Suppa web client)        | Override the Google OAuth client                                                         |
 | `SUPPA_MCP_HOME`         | `~/.suppa-mcp`            | Where the tenant registry (`tenants.json`) is stored                                     |
 
@@ -215,10 +215,10 @@ Set these in the client's `env` block only if you need them; none are required.
 | No `suppa` tools / "server failed to start" | `uvx` not found on the PATH Claude uses            | Install uv (see Prerequisites); or use an absolute path to `uvx` / the venv Python |
 | `uvx` is not recognized                     | uv not installed                                   | Install uv, then restart the client                                                |
 | `HTTP 401 … run suppa_login`                | Session expired and could not refresh              | Run `suppa_login <tenant>` again                                                   |
-| Login browser opens but never completes     | Loopback origin not whitelisted                    | Admin adds `http://localhost:8765` to the Google client (step 5)                   |
+| Login browser opens but never completes     | Loopback origin not whitelisted                    | Admin adds `http://localhost:8080` to the Google client (step 5)                   |
 | Login: "state mismatch"                     | A foreign tab tried to complete the login          | Re-run `suppa_login` and finish in the page that opened                            |
 | Token exchange rejected on a new tenant     | Your Google account is not a member of that tenant | Get access provisioned on that Suppa tenant                                        |
-| Port 8765 in use                            | Another process holds it                           | Set `SUPPA_MCP_LOGIN_PORT` and update the Google origin to match                   |
+| Port 8080 in use                            | Another process holds it                           | Set `SUPPA_MCP_LOGIN_PORT` and update the Google origin to match                   |
 
 ---
 
