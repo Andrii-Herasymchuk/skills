@@ -1,9 +1,9 @@
-# This repository publishes the Suppa 2.0 MCP Server and the Suppa Development Plugin.
+# This repository publishes the Suppa 2.0 MCP Server and the Suppa skills.
 # Local workspace artifacts are intentionally excluded from version control.
 .agents/
 cli/
-skills/
 skills-lock.json
+skills/*.zip
 
 # Python
 __pycache__/
