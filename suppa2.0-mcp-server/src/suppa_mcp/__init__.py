@@ -2,7 +2,12 @@ import sys
 
 from suppa_mcp.server import mcp
 
-__version__ = "1.0.0"
+try:
+    from importlib.metadata import version as _pkg_version
+
+    __version__ = _pkg_version("suppa-mcp")
+except Exception:  # running from source without an install
+    __version__ = "0.0.0+local"
 
 
 def _banner() -> str:
