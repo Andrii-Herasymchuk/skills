@@ -13,18 +13,29 @@ MCP (Model Context Protocol) server for the [Suppa platform](https://modern.supp
 
 ### 1. Install
 
-From a local clone:
+**Recommended — zero-install via PyPI.** Point your MCP client at `uvx`
+([uv](https://docs.astral.sh/uv/)); it fetches and runs the latest release on
+demand (the Python equivalent of `npx`), so there's nothing to install or update:
 
-```bash
-cd suppa2.0-mcp-server
-pip install -e .
+```json
+{ "mcpServers": { "suppa": { "command": "uvx", "args": ["suppa-mcp"] } } }
 ```
 
-This installs a `suppa-mcp` command that any MCP client can launch directly.
-
-Or straight from the repository:
+Or install the command explicitly:
 
 ```bash
+uv tool install suppa-mcp       # or: pipx install suppa-mcp  /  pip install suppa-mcp
+```
+
+This provides a `suppa-mcp` command that any MCP client can launch directly.
+
+**From source instead:**
+
+```bash
+# from a local clone
+cd suppa2.0-mcp-server && pip install -e .
+
+# or straight from the repository
 pip install "git+https://git.modern-expo.com/asu/me-development/skills.git#subdirectory=suppa2.0-mcp-server"
 ```
 

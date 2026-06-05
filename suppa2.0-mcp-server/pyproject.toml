@@ -1,9 +1,27 @@
 [project]
-name = "suppa2.0-mcp-server"
+name = "suppa-mcp"
 version = "1.0.0"
-description = "MCP server for the Suppa platform (modern.suppa.me) — Tasks, Docs, Entities, Forms"
+description = "MCP server for the Suppa platform (modern.suppa.me) — Tasks, Docs, Entities, Forms, with multi-tenant Google auth"
+readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Andrii Herasymchuk", email = "cloud.developers@modern-expo.com" }]
+keywords = ["mcp", "model-context-protocol", "suppa", "claude", "ai-tools"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries",
+]
 dependencies = ["mcp[cli]>=1.0.0", "keyring>=24.0.0"]
+
+[project.urls]
+Homepage = "https://github.com/Andrii-Herasymchuk/skills"
+Repository = "https://github.com/Andrii-Herasymchuk/skills"
 
 [project.scripts]
 suppa-mcp = "suppa_mcp:main"
