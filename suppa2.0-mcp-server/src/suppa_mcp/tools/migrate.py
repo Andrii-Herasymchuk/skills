@@ -1,13 +1,16 @@
 """Migration connector: copy entity schemas from Suppa 1.0 into Suppa 2.0.
 
 Reads entities and their fields from a Suppa 1.0 backend (source) and recreates
-them on the Suppa 2.0 backend (target) using the existing entity-builder helpers.
+them on the active Suppa 2.0 tenant (target) using the entity-builder helpers.
+Names are normalized (entities PascalCase, fields camelCase, semantic renames),
+types are mapped to the real 2.0 type system, and relations are created in a
+second pass once their targets exist.
 
 Source (1.0) endpoints:
   GET  api/all_entities         -> list of entities (tables)
   GET  api/entity_props/:id     -> list of fields (properties) for one entity
 
-Target (2.0) is written via suppa_mcp.tools.entity helpers.
+Target (2.0) is written via suppa_mcp.tools.entity helpers (active tenant).
 """
 
 import json
@@ -17,6 +20,7 @@ from typing import Any, Optional
 
 from suppa_mcp import config, tenants
 from suppa_mcp.tools import entity as entity_tools
+from suppa_mcp.tools.name_map import normalize_entity_name, normalize_field_name
 from suppa_mcp.utils import json_response
 
 
@@ -65,54 +69,74 @@ def _v1_request(path: str, *, timeout: int = 60) -> Any:
 # Field-type mapping: Suppa 1.0 -> Suppa 2.0
 # ---------------------------------------------------------------------------
 
-# 2.0 supported types: text, integer, numeric, boolean, date, datetime, enum,
-#                      relation, file, json, richtext, email, url, phone
+# Real 2.0 types: text, numeric, integer, serial, boolean, timestamp, json,
+# uuid, multi-language, enum, multi-enum, file, multi-file, one-to-many,
+# many-to-one, many-to-many, many-to-many-backref, icon.
+#
+# Suppa 1.0 reports a Capitalized `type` plus a `sub_type` that often carries
+# the real intent (e.g. String + MultilingualString = localized text).
+
 _TYPE_MAP = {
     "string": "text",
     "text": "text",
     "longtext": "text",
-    "varchar": "text",
-    "char": "text",
     "integer": "integer",
     "int": "integer",
-    "bigint": "integer",
-    "smallint": "integer",
-    "numeric": "numeric",
-    "decimal": "numeric",
     "float": "numeric",
     "double": "numeric",
+    "decimal": "numeric",
+    "numeric": "numeric",
     "money": "numeric",
     "boolean": "boolean",
     "bool": "boolean",
-    "date": "date",
-    "datetime": "datetime",
-    "timestamp": "datetime",
-    "time": "datetime",
-    "enum": "enum",
-    "relation": "relation",
-    "file": "file",
-    "image": "file",
+    "datetime": "timestamp",
+    "date": "timestamp",
+    "timestamp": "timestamp",
     "json": "json",
     "jsonb": "json",
-    "object": "json",
-    "array": "json",
-    "richtext": "richtext",
-    "html": "richtext",
-    "email": "email",
-    "url": "url",
-    "link": "url",
-    "phone": "phone",
+    "uuid": "uuid",
+    "custom_enum": "enum",
+    "enum": "enum",
+    "multi_enum": "multi-enum",
+    "attachment": "file",
+    "file": "file",
+    "image": "file",
+}
+
+# Suppa 1.0 relation sub_type -> 2.0 relation type.
+_RELATION_MAP = {
+    "one-to-many": "many-to-one",   # 1.0 "one-to-many" on a FK column = 2.0 many-to-one
+    "many-to-one": "many-to-one",
+    "many-to-many": "many-to-many",
 }
 
 
 def _map_type(v1_type: str, sub_type: Optional[str] = None) -> Optional[str]:
-    """Map a Suppa 1.0 field type to a Suppa 2.0 field type. None if unsupported."""
-    if v1_type:
-        mapped = _TYPE_MAP.get(v1_type.lower())
-        if mapped:
-            return mapped
-    if sub_type:
-        return _TYPE_MAP.get(sub_type.lower())
+    """Map a Suppa 1.0 field type to a Suppa 2.0 field type. None if unsupported.
+
+    Special cases:
+      - String + MultilingualString -> multi-language
+      - DateTime + Date sub_type    -> timestamp (with subType='date', handled by caller)
+    """
+    t = (v1_type or "").strip().lower()
+    s = (sub_type or "").strip().lower()
+
+    if s == "multilingualstring":
+        return "multi-language"
+
+    if t in _TYPE_MAP:
+        return _TYPE_MAP[t]
+    if s in _TYPE_MAP:
+        return _TYPE_MAP[s]
+    return None
+
+
+def _date_sub_type(v1_type: str, sub_type: Optional[str]) -> Optional[str]:
+    """Return 'date' when a timestamp field is date-only, else None (datetime)."""
+    s = (sub_type or "").strip().lower()
+    t = (v1_type or "").strip().lower()
+    if s == "date" or t == "date":
+        return "date"
     return None
 
 
@@ -149,7 +173,14 @@ def _build_plan(
             continue
         selected.append(e)
 
-    selected_names = {str(e.get("name", "")) for e in selected}
+    # Relation targets in 1.0 may reference an entity by its *alias* rather than
+    # its canonical name. Build a resolver from both name and alias -> v2 name.
+    target_resolver: dict[str, str] = {}
+    for e in selected:
+        v2 = normalize_entity_name(str(e.get("name", "")))
+        for key in (str(e.get("name", "")), str(e.get("alias", "") or "")):
+            if key:
+                target_resolver[key.lower()] = v2
 
     plan_entities = []
     warnings: list[str] = []
@@ -158,6 +189,7 @@ def _build_plan(
         ent_name = str(e.get("name", ""))
         ent_title = str(e.get("alias", "") or ent_name)
         ent_id = e.get("id")
+        v2_ent_name = normalize_entity_name(ent_name)
 
         try:
             props = _v1_request(f"api/entity_props/{ent_id}")
@@ -170,72 +202,97 @@ def _build_plan(
         scalar_fields: list[dict] = []
         enum_fields: list[dict] = []
         relation_fields: list[dict] = []
-        title_field = "title"
 
         for p in props:
             if not isinstance(p, dict):
                 continue
             if p.get("system"):
-                # System/built-in fields (id, createdAt, ...) are auto-created in 2.0.
+                # System/built-in fields (id, createdAt, *_id, ...) are auto-created in 2.0.
                 continue
 
             fname = str(p.get("name", ""))
+            v2_fname = normalize_field_name(fname)
             ftitle = str(p.get("title", "") or fname)
             ftype = str(p.get("type", ""))
-            fsub = p.get("sub_type")
+            fsub = p.get("sub_type") if isinstance(p.get("sub_type"), str) else None
             required = str(p.get("required", "never")).lower() not in ("", "never", "false")
-            mapped = _map_type(ftype, fsub if isinstance(fsub, str) else None)
 
-            if mapped is None:
-                warnings.append(f"{ent_name}.{fname}: unsupported type '{ftype}' — skipped")
-                continue
+            # max_length: 0 (or None) means "unlimited" in 1.0 -> omit in 2.0.
+            raw_len = p.get("max_length")
+            max_length = int(raw_len) if isinstance(raw_len, int) and raw_len > 0 else None
+            raw_prec = p.get("precision")
+            decimal_places = int(raw_prec) if isinstance(raw_prec, int) and raw_prec > 0 else None
 
-            if mapped == "relation":
-                rel = p.get("relation") or {}
-                target = str(rel.get("relation_target_entity_name", "")) if isinstance(rel, dict) else ""
+            # Relations are identified by the 1.0 top-level type == "relation".
+            if ftype.lower() == "relation":
                 if skip_relations:
                     continue
-                if target and target not in selected_names:
+                rel = p.get("relation") or {}
+                target = str(rel.get("relation_target_entity_name", "")) if isinstance(rel, dict) else ""
+                rel_type = _RELATION_MAP.get((fsub or "").lower(), "many-to-one")
+                v2_target = target_resolver.get(target.lower())
+                in_set = v2_target is not None
+                if target and not in_set:
                     warnings.append(
                         f"{ent_name}.{fname}: relation target '{target}' is not in the migration set"
                     )
                 relation_fields.append({
-                    "name": fname,
+                    "v1_name": fname,
+                    "name": v2_fname,
                     "title": ftitle,
-                    "type": "relation",
+                    "type": rel_type,
                     "required": required,
-                    "relation_entity": target or None,
+                    "relation_entity": v2_target or (normalize_entity_name(target) if target else None),
+                    "target_in_set": in_set,
                 })
-            elif mapped == "enum":
+                continue
+
+            mapped = _map_type(ftype, fsub)
+            if mapped is None:
+                warnings.append(f"{ent_name}.{fname}: unsupported type '{ftype}/{fsub}' — skipped")
+                continue
+
+            if mapped == "enum":
                 items = p.get("items") if isinstance(p.get("items"), list) else []
                 values = [str(i.get("name") or i.get("id")) for i in items if isinstance(i, dict)]
                 enum_fields.append({
-                    "name": fname,
+                    "v1_name": fname,
+                    "name": v2_fname,
                     "title": ftitle,
                     "type": "enum",
                     "required": required,
-                    "enum_name": _enum_name_for(ent_name, fname),
+                    "enum_name": _enum_name_for(v2_ent_name, v2_fname),
                     "values": values,
                 })
-            else:
-                # Pick a reasonable title field for the entity.
-                if fname in ("name", "title") and title_field == "title":
-                    title_field = fname
-                scalar_fields.append({
-                    "name": fname,
-                    "title": ftitle,
-                    "type": mapped,
-                    "required": required,
-                })
+                continue
 
-        # Ensure the chosen title field actually exists among the migrated
-        # scalar fields; otherwise 2.0 would reference a non-existent column.
+            multilingual = (fsub or "").lower() == "multilingualstring"
+            sub = _date_sub_type(ftype, fsub) if mapped == "timestamp" else None
+            field = {
+                "v1_name": fname,
+                "name": v2_fname,
+                "title": ftitle,
+                "type": mapped,
+                "required": required,
+                "sub_type": sub,
+                "max_length": max_length if mapped == "text" else None,
+                "decimal_places": decimal_places if mapped == "numeric" else None,
+                "multilingual": multilingual,
+            }
+            scalar_fields.append(field)
+
+        # Choose the entity title field: prefer 'name', then 'title', else first scalar.
         scalar_names = [f["name"] for f in scalar_fields]
-        if title_field not in scalar_names:
-            title_field = scalar_names[0] if scalar_names else "title"
+        if "name" in scalar_names:
+            title_field = "name"
+        elif "title" in scalar_names:
+            title_field = "title"
+        else:
+            title_field = scalar_names[0] if scalar_names else "name"
 
         plan_entities.append({
-            "name": ent_name,
+            "v1_name": ent_name,
+            "name": v2_ent_name,
             "title": ent_title,
             "title_field_name": title_field,
             "scalar_fields": scalar_fields,
@@ -264,7 +321,7 @@ def _parse(result: str) -> Any:
 
 
 def _execute(plan: dict) -> dict:
-    """Apply the migration plan to the Suppa 2.0 target. Two-pass for relations."""
+    """Apply the migration plan to the active Suppa 2.0 tenant. Two-pass for relations."""
     report: list[dict] = []
 
     # Pass 1: create entities with scalar + enum fields.
@@ -281,7 +338,14 @@ def _execute(plan: dict) -> dict:
         for f in ent["scalar_fields"]:
             try:
                 res = entity_tools.add_field(
-                    name, f["name"], f["type"], f["title"], f["required"], False, None, None
+                    name,
+                    f["name"],
+                    f["type"],
+                    title=f["title"],
+                    required=f.get("required", False),
+                    sub_type=f.get("sub_type"),
+                    max_length=f.get("max_length"),
+                    decimal_places=f.get("decimal_places"),
                 )
                 steps.append({"action": f"add_field:{f['name']}", "ok": True, "result": _parse(res)})
             except Exception as ex:  # noqa: BLE001
@@ -292,7 +356,8 @@ def _execute(plan: dict) -> dict:
                 if f["values"]:
                     entity_tools.add_enum_values(f["enum_name"], ",".join(f["values"]))
                 res = entity_tools.add_field(
-                    name, f["name"], "enum", f["title"], f["required"], False, None, f["enum_name"]
+                    name, f["name"], "enum", title=f["title"],
+                    required=f.get("required", False), enum_name=f["enum_name"],
                 )
                 steps.append({"action": f"add_enum_field:{f['name']}", "ok": True, "result": _parse(res)})
             except Exception as ex:  # noqa: BLE001
@@ -307,10 +372,17 @@ def _execute(plan: dict) -> dict:
             continue
         steps = []
         for f in ent["relation_fields"]:
+            if not f.get("relation_entity") or not f.get("target_in_set", True):
+                steps.append({
+                    "action": f"add_relation:{f['name']}", "ok": False,
+                    "error": f"relation target not in migration set ({f.get('relation_entity')}) — skipped",
+                })
+                continue
             try:
                 res = entity_tools.add_field(
-                    name, f["name"], "relation", f["title"], f["required"], False,
-                    f.get("relation_entity"), None,
+                    name, f["name"], f["type"], title=f["title"],
+                    required=f.get("required", False),
+                    relation_entity=f.get("relation_entity"),
                 )
                 steps.append({"action": f"add_relation:{f['name']}", "ok": True, "result": _parse(res)})
             except Exception as ex:  # noqa: BLE001
@@ -355,7 +427,7 @@ def migrate_entities(
     output_file: str = "",
     plan_file: str = "",
 ) -> str:
-    """Migrate entity schemas from Suppa 1.0 into Suppa 2.0.
+    """Migrate entity schemas from Suppa 1.0 into the active Suppa 2.0 tenant.
 
     dry_run: when True (default), only returns the plan without writing to 2.0.
     entity_names: comma-separated list of 1.0 entity names/aliases to migrate (empty = all).

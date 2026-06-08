@@ -347,9 +347,29 @@ def suppa_add_field(
     unique: bool = False,
     relation_entity: str | None = None,
     enum_name: str | None = None,
+    sub_type: str | None = None,
+    max_length: int | None = None,
+    min_length: int | None = None,
+    decimal_places: int | None = None,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    only_positive: bool = False,
 ) -> str:
-    """Add a field to an entity. Types: text, integer, numeric, boolean, date, datetime, enum, relation, file, json, richtext, email, url, phone."""
-    return entity.add_field(entity_name, field_name, field_type, title, required, unique, relation_entity, enum_name)
+    """Add a field to an entity.
+
+    field_type: a real Suppa 2.0 type — text, numeric, integer, serial, boolean,
+    timestamp, json, uuid, multi-language, icon, enum, multi-enum, file, multi-file,
+    one-to-many, many-to-one, many-to-many, many-to-many-backref. There is NO
+    date/datetime/richtext/email/url/phone type — use timestamp (+sub_type='date'
+    for date-only) and multi-language for localized text. 'relation' is accepted
+    as an alias for many-to-one. Provide relation_entity for relations, enum_name
+    for enums. Constraints: max_length/min_length (text), decimal_places /
+    min_value / max_value / only_positive (numeric)."""
+    return entity.add_field(
+        entity_name, field_name, field_type, title, required, unique,
+        relation_entity, enum_name, sub_type, max_length, min_length,
+        decimal_places, min_value, max_value, only_positive,
+    )
 
 
 @mcp.tool()

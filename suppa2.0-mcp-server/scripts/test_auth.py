@@ -339,13 +339,48 @@ def test_entity_builder_formats():
           len(en[2]) == 2 and en[2][0]["name"] == "Widget.kind" and en[2][0]["value"] == "a")
 
 
+# --------------------------------------------------------------------------
+# Migration name normalization (entities PascalCase, fields camelCase, semantics)
+# --------------------------------------------------------------------------
+
+def test_name_map():
+    from suppa_mcp.tools import name_map as nm
+
+    check("entity PascalCase", nm.normalize_entity_name("NPS_Types_problems") == "NpsTypesProblems")
+    check("entity semantic rename", nm.normalize_entity_name("zakaz") == "Order")
+    check("entity semantic in token", nm.normalize_entity_name("zakaz_pozicii") == "OrderPozicii")
+    check("field camelCase", nm.normalize_field_name("CompanyName") == "companyName")
+    check("field from snake", nm.normalize_field_name("order_processing_rating") == "orderProcessingRating")
+    check("cyrillic transliterated", nm.normalize_field_name("Найменування") == "naimenuvannia")
+    check("field semantic rename", nm.normalize_field_name("summa") == "amount")
+
+
+# --------------------------------------------------------------------------
+# Migration type mapping (real 2.0 types; no fake date/richtext/etc.)
+# --------------------------------------------------------------------------
+
+def test_migrate_type_map():
+    from suppa_mcp.tools import migrate as mg
+
+    check("String -> text", mg._map_type("String", "String") == "text")
+    check("MultilingualString -> multi-language", mg._map_type("String", "MultilingualString") == "multi-language")
+    check("DateTime -> timestamp", mg._map_type("DateTime", None) == "timestamp")
+    check("date sub_type flagged", mg._date_sub_type("DateTime", "Date") == "date")
+    check("datetime no sub_type", mg._date_sub_type("DateTime", None) is None)
+    check("custom_enum -> enum", mg._map_type("custom_enum", None) == "enum")
+    check("attachment -> file", mg._map_type("attachment", None) == "file")
+    check("Float -> numeric", mg._map_type("Float", None) == "numeric")
+    check("unknown -> None", mg._map_type("GeoPoint", None) is None)
+    check("relation sub_type maps", mg._RELATION_MAP.get("many-to-many") == "many-to-many")
+
+
 def main():
     for fn in [
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
         test_relogin_required, test_no_session_noop, test_force_refresh, test_401_retry,
         test_header_cookie_rule, test_resolution_and_registry, test_legacy_registry_migration,
         test_diagnostics, test_unwrap_envelope, test_count_tasks_paging,
-        test_entity_builder_formats,
+        test_entity_builder_formats, test_name_map, test_migrate_type_map,
     ]:
         fn()
     passed = sum(1 for _, ok in _results if ok)

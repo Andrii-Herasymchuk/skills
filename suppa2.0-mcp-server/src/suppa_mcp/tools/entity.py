@@ -83,15 +83,32 @@ def add_field(
     unique: bool = False,
     relation_entity: Optional[str] = None,
     enum_name: Optional[str] = None,
+    sub_type: Optional[str] = None,
+    max_length: Optional[int] = None,
+    min_length: Optional[int] = None,
+    decimal_places: Optional[int] = None,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+    only_positive: bool = False,
 ) -> str:
     """Add a field to an existing entity.
-    field_type: text, integer, numeric, boolean, date, datetime, enum, relation, file, json, richtext, email, url, phone.
+
+    field_type: a real Suppa 2.0 type — text, numeric, integer, serial, boolean,
+    timestamp, json, uuid, multi-language, icon, enum, multi-enum, file, multi-file,
+    one-to-many, many-to-one, many-to-many, many-to-many-backref.
+    There is NO date/datetime/richtext/email/url/phone/string type:
+      - date-only  → field_type='timestamp' with sub_type='date'
+      - localized  → field_type='multi-language'
+    The legacy alias 'relation' is accepted and mapped to 'many-to-one'.
     For relation fields, provide relation_entity. For enum fields, provide enum_name.
+    Constraints: max_length/min_length (text), decimal_places (numeric),
+    min_value/max_value/only_positive (numeric).
     """
     # The platform has no relation type literally called "relation"; a foreign
     # key is "many-to-one" with the target entity in `relationTarget`.
     resolved_type = "many-to-one" if field_type == "relation" else field_type
-    if relation_entity and resolved_type not in ("many-to-one", "one-to-many", "many-to-many"):
+    relation_types = ("many-to-one", "one-to-many", "many-to-many", "many-to-many-backref")
+    if relation_entity and resolved_type not in relation_types:
         resolved_type = "many-to-one"
 
     field_def: dict = {
@@ -101,6 +118,21 @@ def add_field(
         "required": required,
         "unique": unique,
     }
+    if sub_type:
+        field_def["subType"] = sub_type
+    # max_length / min_length of 0 means "no limit" in the source — omit them.
+    if max_length is not None and max_length > 0:
+        field_def["maxLength"] = max_length
+    if min_length is not None and min_length > 0:
+        field_def["minLength"] = min_length
+    if decimal_places is not None:
+        field_def["decimalPlaces"] = decimal_places
+    if min_value is not None:
+        field_def["minValue"] = min_value
+    if max_value is not None:
+        field_def["maxValue"] = max_value
+    if only_positive:
+        field_def["isOnlyPositive"] = True
     if relation_entity:
         field_def["relationTarget"] = relation_entity
     if enum_name:
@@ -131,22 +163,30 @@ def add_enum_values(
 
 
 def list_field_types() -> str:
-    """List all available field types for entity creation."""
+    """List the real Suppa 2.0 builder field types.
+
+    Note: 2.0 has no date/datetime/richtext/email/url/phone/string type —
+    use timestamp(+subType='date') for dates and multi-language for localized text.
+    """
     types = [
-        {"type": "text", "description": "Single-line text string"},
+        {"type": "text", "description": "Single-/multi-line text (max_length/min_length optional)"},
         {"type": "integer", "description": "Whole number"},
-        {"type": "numeric", "description": "Decimal number"},
+        {"type": "numeric", "description": "Decimal number (decimal_places/min_value/max_value optional)"},
+        {"type": "serial", "description": "Auto-incrementing integer"},
         {"type": "boolean", "description": "True/false"},
-        {"type": "date", "description": "Date only (no time)"},
-        {"type": "datetime", "description": "Date and time"},
-        {"type": "enum", "description": "Lookup value from Enums table (requires enum_name)"},
-        {"type": "relation", "description": "Foreign key to another entity (requires relation_entity)"},
-        {"type": "file", "description": "File attachment"},
+        {"type": "timestamp", "description": "Date+time; for date-only set sub_type='date'"},
+        {"type": "multi-language", "description": "Localized text object ({en, uk, ...})"},
         {"type": "json", "description": "JSON object/array"},
-        {"type": "richtext", "description": "HTML rich text"},
-        {"type": "email", "description": "Email address"},
-        {"type": "url", "description": "URL"},
-        {"type": "phone", "description": "Phone number"},
+        {"type": "uuid", "description": "UUID value"},
+        {"type": "icon", "description": "Icon reference"},
+        {"type": "enum", "description": "Single lookup value (requires enum_name)"},
+        {"type": "multi-enum", "description": "Multiple lookup values"},
+        {"type": "many-to-one", "description": "Relation: many records → one target (requires relation_entity)"},
+        {"type": "one-to-many", "description": "Relation: one record → many targets"},
+        {"type": "many-to-many", "description": "Relation: many ↔ many"},
+        {"type": "many-to-many-backref", "description": "Back-reference side of a many-to-many"},
+        {"type": "file", "description": "Single file attachment"},
+        {"type": "multi-file", "description": "Multiple file attachments"},
     ]
     return json_response(types)
 

@@ -107,22 +107,40 @@ then create the entities in 2.0 from that exact file:
 
 The plan file structure is:
 
+Names are normalized automatically (entities → PascalCase, fields → camelCase,
+semantic renames like `Zakaz` → `Order`, Cyrillic transliterated); the original
+`v1_name` is kept alongside each new `name` for review. Types map to the **real**
+2.0 type system (no `date`/`richtext`/`email` — `timestamp`+`sub_type:"date"` for
+dates, `multi-language` for localized fields).
+
 ```jsonc
 {
   "source": "https://sp.modern-expo.com",
   "target": "https://modern.suppa.me",
   "entity_count": 2,
-  "warnings": ["Task.weird: unsupported type 'GeoPoint' — skipped"],
+  "warnings": ["Zakaz.weird: unsupported type 'GeoPoint/None' — skipped"],
   "entities": [
     {
-      "name": "Task",
-      "title": "Task",
-      "title_field_name": "subject",          // verified to exist among scalar_fields
-      "scalar_fields":   [{ "name": "subject", "title": "Subject", "type": "text", "required": false }],
-      "enum_fields":     [{ "name": "status", "title": "Status", "type": "enum",
-                            "enum_name": "Task_status", "values": ["Active", "Done"], "required": true }],
-      "relation_fields": [{ "name": "project", "title": "Project", "type": "relation",
-                            "relation_entity": "Project", "required": false }]
+      "v1_name": "Zakaz",
+      "name": "Order",                          // PascalCase + semantic rename
+      "title": "Zakaz",
+      "title_field_name": "name",
+      "scalar_fields": [
+        { "v1_name": "Nazva", "name": "name", "title": "Nazva", "type": "multi-language",
+          "required": true, "sub_type": null, "max_length": null, "decimal_places": null, "multilingual": true },
+        { "v1_name": "Data", "name": "date", "title": "Data", "type": "timestamp",
+          "required": false, "sub_type": "date", "max_length": null, "decimal_places": null, "multilingual": false },
+        { "v1_name": "Summa", "name": "amount", "title": "Summa", "type": "numeric",
+          "required": false, "sub_type": null, "max_length": null, "decimal_places": 2, "multilingual": false }
+      ],
+      "enum_fields": [
+        { "v1_name": "Status", "name": "status", "title": "Status", "type": "enum",
+          "enum_name": "Order_status", "values": ["Active", "Done"], "required": true }
+      ],
+      "relation_fields": [
+        { "v1_name": "Klient", "name": "customer", "title": "Klient", "type": "many-to-one",
+          "relation_entity": "Customer", "required": false, "target_in_set": true }
+      ]
     }
   ]
 }
