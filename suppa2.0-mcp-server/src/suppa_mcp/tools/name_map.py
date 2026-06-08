@@ -102,10 +102,8 @@ def normalize_field_name(v1_name: str) -> str:
     if not tokens:
         return v1_name
     first = tokens[0]
-    head = first if first.isupper() and len(first) <= 3 else first[:1].lower() + first[1:]
-    # Lowercase a leading word fully if it is a normal word (not an acronym).
-    if not (first.isupper() and len(first) <= 3):
-        head = first.lower()
+    # Keep a short acronym (e.g. NPS) as-is; otherwise lowercase the leading word.
+    head = first if first.isupper() and len(first) <= 3 else first.lower()
     rest = "".join(_pascal_token(t) for t in tokens[1:])
     return head + rest
 
