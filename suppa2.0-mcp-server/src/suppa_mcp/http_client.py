@@ -34,6 +34,33 @@ def _no_token_error(ctx: TenantContext) -> RuntimeError:
     )
 
 
+# Keys a paginated envelope wraps its payload under, and the only sibling keys
+# such an envelope may carry. The Suppa data endpoints return bare lists today,
+# so this is a forward-compatible safety net — and it must NEVER strip a real
+# record that merely happens to own a field called "data" (e.g. a Form).
+_ENVELOPE_KEYS = ("data", "rows", "items", "result")
+_ENVELOPE_META_KEYS = frozenset({
+    "total", "count", "totalCount", "limit", "offset",
+    "page", "pages", "pageCount", "totalPages", "hasMore", "hasNext",
+})
+
+
+def _unwrap_envelope(result):
+    """Return the inner payload iff ``result`` is a pagination envelope.
+
+    An envelope is a dict with exactly one recognised wrapper key holding a
+    list/dict, whose only other keys are pagination metadata. Anything else
+    (a real record, a schema object) is returned unchanged.
+    """
+    if not isinstance(result, dict):
+        return result
+    for key in _ENVELOPE_KEYS:
+        if key in result and isinstance(result[key], (list, dict)):
+            if set(result) - {key} <= _ENVELOPE_META_KEYS:
+                return result[key]
+    return result
+
+
 def _send_with_reauth(ctx, build_headers, method, url, data, timeout, *, unwrap: bool) -> Any:
     """Send the request; on HTTP 401 refresh the token once and retry.
 
@@ -53,11 +80,7 @@ def _send_with_reauth(ctx, build_headers, method, url, data, timeout, *, unwrap:
                 if not raw or not raw.strip():
                     return None
                 result = json.loads(raw)
-                if unwrap and isinstance(result, dict):
-                    for key in ("data", "rows", "items", "result"):
-                        if key in result and len(result) <= 3:
-                            return result[key]
-                return result
+                return _unwrap_envelope(result) if unwrap else result
         except urllib.error.HTTPError as e:
             if e.code == 401 and attempt == 0 and tenants.reauth(ctx):
                 continue  # token refreshed — retry once

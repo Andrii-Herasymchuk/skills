@@ -6,7 +6,7 @@ import uuid
 from typing import Optional
 
 from suppa_mcp.http_client import (
-    make_request, make_request_raw_bytes, data_url, search_entity,
+    make_request_raw_bytes, search_entity,
     select_entity, insert_entity, update_entity, remove_entity,
 )
 from suppa_mcp.utils import make_filter, parse_deadline, wrap_html, json_response
@@ -125,20 +125,24 @@ def count_tasks(
     if workflow_id:
         filters.append(make_filter("workflow", {"id": workflow_id}))
 
-    body = {
-        "conditions": {"operator": "and", "filters": filters},
-        "fields": {},
-        "limit": 0, "offset": 0,
-        "orderBy": [],
-        "searchValue": search,
-        "aggregates": [{"function": "count", "field": "id", "alias": "total"}],
-        "getAccessByFields": True,
-        "includeDeletedRelations": False,
-    }
-    result = make_request("POST", data_url("Tasks", "search"), body)
-    if isinstance(result, dict) and "aggregates" in result:
-        return json_response({"count": result["aggregates"].get("total", 0)})
-    return json_response({"count": 0})
+    # The platform has no count endpoint and ignores an `aggregates` request
+    # (the search endpoint always returns a bare list of rows, and rejects
+    # limit=0 with "limit must be a positive number"). So count by paging the
+    # ids until a short page, capping the work for very large result sets.
+    PAGE = 200
+    MAX_PAGES = 50  # safety cap: up to 10 000 rows
+    total = 0
+    for page in range(MAX_PAGES):
+        rows = search_entity("Tasks", filters, {"id": True}, limit=PAGE,
+                             offset=page * PAGE, search_value=search)
+        total += len(rows)
+        if len(rows) < PAGE:
+            return json_response({"count": total})
+    return json_response({
+        "count": total,
+        "capped": True,
+        "note": f"stopped after {MAX_PAGES * PAGE} rows — there may be more",
+    })
 
 
 def get_task(task_id: int) -> str:

@@ -258,12 +258,94 @@ def test_diagnostics():
     check("non-deep skips connectivity", "connectivity" not in shallow["tenants"][0])
 
 
+# --------------------------------------------------------------------------
+# Envelope unwrap (must not strip real records with a 'data'/'result' field)
+# --------------------------------------------------------------------------
+
+def test_unwrap_envelope():
+    u = http_client._unwrap_envelope
+    # Bare list / non-dict pass through untouched.
+    check("unwrap leaves list", u([1, 2, 3]) == [1, 2, 3])
+    # Genuine paginated envelope -> inner payload.
+    check("unwrap envelope data+meta", u({"data": [1, 2], "total": 2, "limit": 20}) == [1, 2])
+    check("unwrap envelope rows", u({"rows": [{"id": 1}], "totalCount": 1}) == [{"id": 1}])
+    # Real record that merely owns a 'data' field must be returned intact
+    # (this is the Forms case the old <=3 heuristic would have corrupted).
+    form = {"id": 7, "name": "F", "data": {"formShema": []}}
+    check("unwrap keeps record with data field", u(form) == form)
+    # Wrapper key present but a non-meta sibling -> not an envelope.
+    check("unwrap keeps dict with foreign sibling",
+          u({"data": [1], "name": "x"}) == {"data": [1], "name": "x"})
+
+
+# --------------------------------------------------------------------------
+# count_tasks pages ids (no native count / aggregates on the platform)
+# --------------------------------------------------------------------------
+
+def test_count_tasks_paging():
+    from suppa_mcp.tools import tasks
+
+    orig = tasks.search_entity
+    calls = {"n": 0}
+
+    # 250 matching rows over a page size of 200 -> two pages (200 + 50).
+    def fake_search(entity, filters, fields, limit, offset=0, search_value=""):
+        calls["n"] += 1
+        remaining = max(0, 250 - offset)
+        return [{"id": i} for i in range(min(limit, remaining))]
+
+    tasks.search_entity = fake_search
+    try:
+        out = json.loads(tasks.count_tasks())
+    finally:
+        tasks.search_entity = orig
+    check("count_tasks counts across pages", out.get("count") == 250)
+    check("count_tasks stops on short page", calls["n"] == 2 and "capped" not in out)
+
+
+# --------------------------------------------------------------------------
+# Entity builder request formats (match what the platform actually accepts)
+# --------------------------------------------------------------------------
+
+def test_entity_builder_formats():
+    from suppa_mcp.tools import entity
+
+    captured = []
+    orig_mr, orig_ie = entity.make_request, entity.insert_entity
+    entity.make_request = lambda method, path, body=None, **k: captured.append((method, path, body)) or {}
+    entity.insert_entity = lambda ent, fields, returning=None: captured.append(("INSERT", ent, fields)) or [{}]
+    try:
+        entity.create_entity("Widget", "Widget", "title")
+        entity.add_field("Widget", "owner", "relation", relation_entity="Users")
+        entity.add_enum_values("Widget.kind", "a,b")
+    finally:
+        entity.make_request, entity.insert_entity = orig_mr, orig_ie
+
+    ce = captured[0][2]
+    check("create_entity i18n title object", isinstance(ce.get("title"), dict) and ce["title"]["en"] == "Widget")
+    check("create_entity sends fields array", ce.get("fields") == [])
+
+    method, path, af = captured[1]
+    check("add_field path is /builder/{Entity}/add-fields", path == "/api/core/builder/Widget/add-fields")
+    check("add_field body is a bare array", isinstance(af, list) and af[0]["name"] == "owner")
+    check("add_field relation -> many-to-one", af[0]["type"] == "many-to-one")
+    check("add_field relation uses relationTarget", af[0].get("relationTarget") == "Users")
+    check("add_field no legacy entityName/relationEntity wrapper",
+          "relationEntity" not in af[0])
+
+    en = captured[2]
+    check("add_enum_values uses insert action (not data-bulk)", en[0] == "INSERT" and en[1] == "Enums")
+    check("add_enum_values sends qualified name + batch",
+          len(en[2]) == 2 and en[2][0]["name"] == "Widget.kind" and en[2][0]["value"] == "a")
+
+
 def main():
     for fn in [
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
         test_relogin_required, test_no_session_noop, test_force_refresh, test_401_retry,
         test_header_cookie_rule, test_resolution_and_registry, test_legacy_registry_migration,
-        test_diagnostics,
+        test_diagnostics, test_unwrap_envelope, test_count_tasks_paging,
+        test_entity_builder_formats,
     ]:
         fn()
     passed = sum(1 for _, ok in _results if ok)

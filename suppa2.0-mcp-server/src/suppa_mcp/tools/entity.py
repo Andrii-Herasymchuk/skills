@@ -4,7 +4,7 @@ import json
 from typing import Optional
 
 from suppa_mcp.http_client import (
-    make_request, data_url, search_entity, insert_entity,
+    make_request, search_entity, insert_entity,
 )
 from suppa_mcp.utils import make_filter, json_response
 
@@ -61,10 +61,14 @@ def create_entity(
     title_field_name: str = "title",
 ) -> str:
     """Create a new entity (database table) on the platform."""
+    # The builder rejects a plain-string title and a missing `fields` key
+    # (400: "title must be object or array", "fields must be an array"), so
+    # send an i18n title object and an explicit (possibly empty) fields list.
     body = {
         "name": name,
-        "title": title,
+        "title": title if isinstance(title, dict) else {"en": title},
         "titleFieldName": title_field_name,
+        "fields": [],
     }
     result = make_request("POST", "/api/core/builder/create-entity", body)
     return json_response(result)
@@ -84,23 +88,28 @@ def add_field(
     field_type: text, integer, numeric, boolean, date, datetime, enum, relation, file, json, richtext, email, url, phone.
     For relation fields, provide relation_entity. For enum fields, provide enum_name.
     """
+    # The platform has no relation type literally called "relation"; a foreign
+    # key is "many-to-one" with the target entity in `relationTarget`.
+    resolved_type = "many-to-one" if field_type == "relation" else field_type
+    if relation_entity and resolved_type not in ("many-to-one", "one-to-many", "many-to-many"):
+        resolved_type = "many-to-one"
+
     field_def: dict = {
         "name": field_name,
-        "type": field_type,
-        "title": title or field_name,
+        "type": resolved_type,
+        "title": title if isinstance(title, dict) else {"en": title or field_name},
         "required": required,
         "unique": unique,
     }
     if relation_entity:
-        field_def["relationEntity"] = relation_entity
+        field_def["relationTarget"] = relation_entity
     if enum_name:
         field_def["enumName"] = enum_name
 
-    body = {
-        "entityName": entity_name,
-        "fields": [field_def],
-    }
-    result = make_request("POST", "/api/core/builder/add-fields", body)
+    # Correct endpoint is /builder/{Entity}/add-fields and the body is the bare
+    # array of field defs (the old /builder/add-fields with an {entityName,fields}
+    # wrapper 404s).
+    result = make_request("POST", f"/api/core/builder/{entity_name}/add-fields", [field_def])
     return json_response(result)
 
 
@@ -108,12 +117,16 @@ def add_enum_values(
     enum_name: str,
     values: str,
 ) -> str:
-    """Add values to an enum (lookup table). values: comma-separated list of values to add."""
+    """Add values to an enum (lookup table). values: comma-separated list of values to add.
+
+    enum_name must be the qualified ``Entity.field`` key (e.g. ``Receipts.type``).
+    """
     value_list = [v.strip() for v in values.split(",") if v.strip()]
     fields_list = [{"name": enum_name, "value": v} for v in value_list]
 
-    body = {"fields": fields_list}
-    result = make_request("POST", "/api/core/data-bulk/Enums", body)
+    # The /api/core/data-bulk/{entity} endpoint returns 201 but silently
+    # persists nothing; the regular insert action actually stores the batch.
+    result = insert_entity("Enums", fields_list)
     return json_response(result)
 
 

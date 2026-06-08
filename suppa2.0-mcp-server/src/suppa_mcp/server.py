@@ -10,7 +10,8 @@ mcp = FastMCP(
 
 Key concepts:
 - IDs are integers (not UUIDs)
-- Dates are ISO-8601 strings
+- Dates are ISO-8601 strings. A naive datetime (no offset) is treated as UTC — include an explicit offset (e.g. +03:00) or pre-convert local times to UTC to avoid a silent shift
+- Relations are written as {"id": N} and enum fields as {"id": <enumValueId>} — a bare number/string returns 201 but silently stores null
 - HTML content: wrap plain text in <p>...</p>, or pass raw HTML starting with <
 - Relations: pass as {"id": N} when writing
 - Filters: {"field": "name", "value": "...", "comparator": "="} — comparators: =, !=, <, >, <=, >=, like, in, is null, is not null
@@ -323,7 +324,10 @@ def suppa_search_records(
     search: str = "",
     order_by: str = "createdAt:desc",
 ) -> str:
-    """Search records of any entity. filters_json: [{field, value, comparator}]. fields_json: {field: true}."""
+    """Search records of any entity. filters_json: [{field, value, comparator}]. fields_json: {field: true}.
+
+    Enum fields read back as objects {value, title, id} — project them as
+    {"myEnum": {"value": true}} and read .value, not as a bare string."""
     return entity.search_records(entity_name, filters_json, fields_json, limit, offset, search, order_by)
 
 
@@ -350,7 +354,8 @@ def suppa_add_field(
 
 @mcp.tool()
 def suppa_add_enum_values(enum_name: str, values: str) -> str:
-    """Add values to an enum (lookup table). values: comma-separated list."""
+    """Add values to an enum (lookup table). enum_name: qualified 'Entity.field'
+    key (e.g. 'Receipts.type'). values: comma-separated list."""
     return entity.add_enum_values(enum_name, values)
 
 
@@ -362,13 +367,19 @@ def suppa_list_field_types() -> str:
 
 @mcp.tool()
 def suppa_create_record(entity_name: str, fields_json: str) -> str:
-    """Create a record in any entity. fields_json: JSON object of field values."""
+    """Create a record in any entity. fields_json: JSON object of field values.
+
+    Write relations as {"id": N} and enum fields as {"id": <enumValueId>} —
+    a bare number/string returns HTTP 201 but silently stores null."""
     return entity.create_record(entity_name, fields_json)
 
 
 @mcp.tool()
 def suppa_update_record(entity_name: str, record_id: int, fields_json: str) -> str:
-    """Update a record in any entity. fields_json: JSON object of fields to change."""
+    """Update a record in any entity. fields_json: JSON object of fields to change.
+
+    Write relations as {"id": N} and enum fields as {"id": <enumValueId>} —
+    a bare number/string returns HTTP 201 but silently stores null."""
     return entity.update_record(entity_name, record_id, fields_json)
 
 
