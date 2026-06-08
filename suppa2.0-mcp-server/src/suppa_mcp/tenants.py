@@ -10,8 +10,8 @@ Layers:
 A TenantContext's token is resolved lazily through a provider that prefers a
 stored access token (keychain) and falls back to the env token — so the
 default tenant keeps working with ``SUPPA_API_KEY`` while logged-in tenants use
-their keychain credentials. Phase 2 fills :func:`ensure_valid` to refresh
-expired access tokens transparently.
+their keychain credentials. :func:`ensure_valid` refreshes expired access
+tokens transparently before each request.
 """
 
 from __future__ import annotations

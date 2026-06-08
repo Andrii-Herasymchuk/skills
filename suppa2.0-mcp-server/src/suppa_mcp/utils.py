@@ -1,20 +1,12 @@
 """Shared utilities: filters, date parsing, HTML helpers."""
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
 
 def make_filter(field: str, value, comparator: str = "=") -> dict:
     return {"field": field, "value": value, "comparator": comparator}
-
-
-def normalize_filters(raw) -> list:
-    """Accept a single filter dict, a list, or None → always return a list."""
-    if raw is None:
-        return []
-    if isinstance(raw, dict):
-        return [raw]
-    return list(raw)
 
 
 def parse_deadline(s: str) -> str:
@@ -48,5 +40,4 @@ def strip_html(html: str) -> str:
 
 def json_response(data) -> str:
     """Convert data to a compact JSON string for MCP tool response."""
-    import json
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)

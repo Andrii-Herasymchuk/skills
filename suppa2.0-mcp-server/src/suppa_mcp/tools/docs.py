@@ -19,13 +19,6 @@ ENTITY_DOCS = "Docs"
 ENTITY_PAGES = "Pages"
 ENTITY_PAGE_BLOCKS = "PageBlocks"
 
-BLOCK_TYPES = [
-    "text", "head1", "head2", "head3", "bulletList", "numberedList",
-    "checkList", "quote", "callout", "divider", "code", "table",
-    "toggle", "image", "video", "file", "embed", "bookmark",
-    "linkToPage", "tableOfContent", "columns", "button", "mathEquation",
-]
-
 DOC_FIELDS = {
     "id": True, "title": True, "createdAt": True, "updatedAt": True,
     "createdBy": {"id": True, "fullName": True},
@@ -97,6 +90,35 @@ def _build_block_properties(btype: str, title: str = "", table: dict | None = No
     if btype == "checkList":
         props["checked"] = False
     return props
+
+
+def _blocks_from_json(page_id: int, blocks_json: str) -> list[dict]:
+    """Parse a blocks_json array into PageBlocks insert payloads."""
+    insert_fields = []
+    for bd in json.loads(blocks_json):
+        btype = bd.get("type", "text")
+        if isinstance(bd.get("properties"), dict):
+            props = bd["properties"]
+        else:
+            props = _build_block_properties(btype, bd.get("title", ""), bd.get("table"))
+        insert_fields.append({
+            "page": {"id": page_id},
+            "type": btype,
+            "properties": props,
+            "format": bd.get("format", {"block_color": ""}),
+        })
+    return insert_fields
+
+
+def _fetch_blocks(page_id: int) -> list:
+    """Fetch all blocks on a page (used by get_blocks and read_page)."""
+    return search_entity(
+        ENTITY_PAGE_BLOCKS,
+        [make_filter("page", {"id": page_id})],
+        BLOCK_FIELDS,
+        limit=300,
+        order_by=[],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -220,29 +242,13 @@ def delete_page(page_id: int) -> str:
 # ---------------------------------------------------------------------------
 
 def get_blocks(page_id: int) -> str:
-    """Get all blocks on a page in order."""
-    results = search_entity(
-        ENTITY_PAGE_BLOCKS,
-        [make_filter("page", {"id": page_id})],
-        BLOCK_FIELDS,
-        limit=300,
-        order_by=[],
-    )
-    return json_response(results)
+    """Get all blocks on a page (creation order)."""
+    return json_response(_fetch_blocks(page_id))
 
 
 def read_page(page_id: int) -> str:
     """Read a page's content as human-readable text (markdown-like)."""
-    results = search_entity(
-        ENTITY_PAGE_BLOCKS,
-        [make_filter("page", {"id": page_id})],
-        BLOCK_FIELDS,
-        limit=300,
-        order_by=[],
-    )
-    lines = []
-    for block in results:
-        lines.append(_block_to_text(block))
+    lines = [_block_to_text(block) for block in _fetch_blocks(page_id)]
     return "\n\n".join(lines) if lines else "(empty page)"
 
 
@@ -250,23 +256,8 @@ def create_blocks(page_id: int, blocks_json: str) -> str:
     """Create blocks on a page. blocks_json is a JSON array of {type, title, properties?, format?} objects.
     Supported types: text, head1, head2, head3, bulletList, numberedList, checkList, quote, callout, divider, code, table, toggle, image, embed, bookmark, linkToPage, columns, button.
     """
-    blocks_data = json.loads(blocks_json)
-    insert_fields = []
-    for bd in blocks_data:
-        btype = bd.get("type", "text")
-        if "properties" in bd and isinstance(bd["properties"], dict):
-            props = bd["properties"]
-        else:
-            props = _build_block_properties(btype, bd.get("title", ""), bd.get("table"))
-        insert_fields.append({
-            "page": {"id": page_id},
-            "type": btype,
-            "properties": props,
-            "format": bd.get("format", {"block_color": ""}),
-        })
-
     result = insert_entity(
-        ENTITY_PAGE_BLOCKS, insert_fields,
+        ENTITY_PAGE_BLOCKS, _blocks_from_json(page_id, blocks_json),
         returning={"id": True, "type": True},
     )
     return json_response(result)
@@ -285,23 +276,9 @@ def insert_block(
     if not after_id and not before_id:
         return json_response({"error": "Provide after_id or before_id to specify position"})
 
-    blocks_data = json.loads(blocks_json)
-    insert_fields = []
-    for bd in blocks_data:
-        btype = bd.get("type", "text")
-        if "properties" in bd and isinstance(bd["properties"], dict):
-            props = bd["properties"]
-        else:
-            props = _build_block_properties(btype, bd.get("title", ""), bd.get("table"))
-        insert_fields.append({
-            "page": {"id": page_id},
-            "type": btype,
-            "properties": props,
-            "format": bd.get("format", {"block_color": ""}),
-        })
-
     res = make_request("POST", data_url(ENTITY_PAGE_BLOCKS, "insert"),
-                      {"fields": insert_fields, "returning": {"id": True, "type": True}})
+                      {"fields": _blocks_from_json(page_id, blocks_json),
+                       "returning": {"id": True, "type": True}})
     new_ids = [r["id"] for r in res]
 
     # Reorder — API reverses multi-block order, so we always reverse

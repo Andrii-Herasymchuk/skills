@@ -3,6 +3,7 @@
 import json
 import os
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 
 from suppa_mcp.http_client import (
@@ -47,6 +48,43 @@ TASK_DETAIL_FIELDS = {
 }
 
 
+_ACTIVE_STATES = ["active", "inprogress"]
+
+
+def _task_filters(
+    my: bool = False,
+    active: bool = False,
+    overdue: bool = False,
+    due_today: bool = False,
+    project_id: Optional[int] = None,
+    workflow_id: Optional[int] = None,
+    stage_id: Optional[int] = None,
+    assigned_to_id: Optional[int] = None,
+) -> list:
+    """Build the Tasks filter list shared by search_tasks and count_tasks."""
+    filters = []
+    if my:
+        filters.append(make_filter("assignedTo", "$current-user"))
+    if active:
+        filters.append(make_filter("stage.status.value", _ACTIVE_STATES, "in"))
+    if overdue:
+        filters.append(make_filter("deadline", datetime.now(timezone.utc).isoformat(), "<"))
+        filters.append(make_filter("stage.status.value", _ACTIVE_STATES, "in"))
+    if due_today:
+        now = datetime.now(timezone.utc)
+        filters.append(make_filter("deadline", now.replace(hour=0, minute=0, second=0).isoformat(), ">="))
+        filters.append(make_filter("deadline", now.replace(hour=23, minute=59, second=59).isoformat(), "<="))
+    if project_id:
+        filters.append(make_filter("project", {"id": project_id}))
+    if workflow_id:
+        filters.append(make_filter("workflow", {"id": workflow_id}))
+    if stage_id:
+        filters.append(make_filter("stage", {"id": stage_id}))
+    if assigned_to_id:
+        filters.append(make_filter("assignedTo", {"id": assigned_to_id}))
+    return filters
+
+
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
@@ -77,31 +115,8 @@ def search_tasks(
     offset: int = 0,
 ) -> str:
     """Search tasks with filters. Use 'my' for current user's tasks, 'active' for open tasks."""
-    filters = []
-    if my:
-        filters.append(make_filter("assignedTo", "$current-user"))
-    if active:
-        filters.append(make_filter("stage.status.value", ["active", "inprogress"], "in"))
-    if overdue:
-        from datetime import datetime, timezone
-        filters.append(make_filter("deadline", datetime.now(timezone.utc).isoformat(), "<"))
-        filters.append(make_filter("stage.status.value", ["active", "inprogress"], "in"))
-    if due_today:
-        from datetime import datetime, timezone, timedelta
-        now = datetime.now(timezone.utc)
-        start = now.replace(hour=0, minute=0, second=0).isoformat()
-        end = now.replace(hour=23, minute=59, second=59).isoformat()
-        filters.append(make_filter("deadline", start, ">="))
-        filters.append(make_filter("deadline", end, "<="))
-    if project_id:
-        filters.append(make_filter("project", {"id": project_id}))
-    if workflow_id:
-        filters.append(make_filter("workflow", {"id": workflow_id}))
-    if stage_id:
-        filters.append(make_filter("stage", {"id": stage_id}))
-    if assigned_to_id:
-        filters.append(make_filter("assignedTo", {"id": assigned_to_id}))
-
+    filters = _task_filters(my, active, overdue, due_today,
+                            project_id, workflow_id, stage_id, assigned_to_id)
     results = search_entity("Tasks", filters, TASK_LIST_FIELDS, limit, offset,
                            search_value=search)
     return json_response(results)
@@ -115,15 +130,7 @@ def count_tasks(
     search: str = "",
 ) -> str:
     """Count tasks matching filters without returning full data."""
-    filters = []
-    if my:
-        filters.append(make_filter("assignedTo", "$current-user"))
-    if active:
-        filters.append(make_filter("stage.status.value", ["active", "inprogress"], "in"))
-    if project_id:
-        filters.append(make_filter("project", {"id": project_id}))
-    if workflow_id:
-        filters.append(make_filter("workflow", {"id": workflow_id}))
+    filters = _task_filters(my=my, active=active, project_id=project_id, workflow_id=workflow_id)
 
     # The platform has no count endpoint and ignores an `aggregates` request
     # (the search endpoint always returns a bare list of rows, and rejects
