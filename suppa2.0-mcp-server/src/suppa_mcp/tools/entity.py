@@ -207,7 +207,13 @@ def update_record(entity_name: str, record_id: int, fields_json: str) -> str:
 
 
 def delete_record(entity_name: str, record_id: int) -> str:
-    """Delete a record from any entity."""
+    """Delete a record (instance) from any entity.
+
+    Removes a single instance, NOT the entity/schema. By design this module is
+    add-only at the schema level (create_entity / add_field / add_enum_values) —
+    there is no update-entity or remove-field operation, so fields can only be
+    removed manually via the Suppa UI. Do not add one here.
+    """
     from suppa_mcp.http_client import remove_entity
     result = remove_entity(entity_name, [make_filter("id", record_id)])
     return json_response(result)

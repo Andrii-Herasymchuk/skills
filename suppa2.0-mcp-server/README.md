@@ -154,7 +154,7 @@ or [`examples/generic_mcp.json`](examples/generic_mcp.json).
 | `suppa_list_field_types` | Available types |
 | `suppa_create_record` | Insert record |
 | `suppa_update_record` | Update record |
-| `suppa_delete_record` | Delete record |
+| `suppa_delete_record` | Delete record (instance) |
 
 ### Forms (6 tools)
 | Tool | Description |

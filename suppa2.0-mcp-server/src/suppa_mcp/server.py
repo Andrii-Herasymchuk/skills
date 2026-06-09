@@ -3,6 +3,7 @@
 from mcp.server.fastmcp import FastMCP
 
 from suppa_mcp.tools import tasks, docs, entity, forms, migrate
+from suppa_mcp.utils import confirm_required
 
 mcp = FastMCP(
     "suppa-2.0",
@@ -98,15 +99,31 @@ def suppa_update_task(
     type_id: int | None = None,
     priority_id: int | None = None,
     deadline: str | None = None,
+    confirm: bool = False,
 ) -> str:
-    """Update fields on an existing task. Only provided fields are changed."""
+    """Update fields on an existing task. Only provided fields are changed.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    changes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        changes = {k: v for k, v in {
+            "title": title, "description": description, "assigned_to_id": assigned_to_id,
+            "project_id": project_id, "workflow_id": workflow_id, "stage_id": stage_id,
+            "type_id": type_id, "priority_id": priority_id, "deadline": deadline,
+        }.items() if v is not None}
+        return confirm_required("update task", {"task_id": task_id}, changes)
     return tasks.update_task(task_id, title, description, assigned_to_id, project_id,
                            workflow_id, stage_id, type_id, priority_id, deadline)
 
 
 @mcp.tool()
-def suppa_delete_task(task_id: int) -> str:
-    """Soft-delete a task."""
+def suppa_delete_task(task_id: int, confirm: bool = False) -> str:
+    """Soft-delete a task.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    deletes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        return confirm_required("delete task", {"task_id": task_id})
     return tasks.delete_task(task_id)
 
 
@@ -191,14 +208,26 @@ def suppa_create_doc(title: str, is_public: bool = False) -> str:
 
 
 @mcp.tool()
-def suppa_update_doc(doc_id: int, title: str | None = None, is_public: bool | None = None) -> str:
-    """Update a document's title or visibility."""
+def suppa_update_doc(doc_id: int, title: str | None = None, is_public: bool | None = None,
+                     confirm: bool = False) -> str:
+    """Update a document's title or visibility.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    changes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        changes = {k: v for k, v in {"title": title, "is_public": is_public}.items() if v is not None}
+        return confirm_required("update doc", {"doc_id": doc_id}, changes)
     return docs.update_doc(doc_id, title, is_public)
 
 
 @mcp.tool()
-def suppa_delete_doc(doc_id: int) -> str:
-    """Delete a document."""
+def suppa_delete_doc(doc_id: int, confirm: bool = False) -> str:
+    """Delete a document (and its pages).
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    deletes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        return confirm_required("delete doc", {"doc_id": doc_id})
     return docs.delete_doc(doc_id)
 
 
@@ -233,14 +262,28 @@ def suppa_update_page(
     description: str | None = None,
     icon: str | None = None,
     is_public: bool | None = None,
+    confirm: bool = False,
 ) -> str:
-    """Update a page's metadata."""
+    """Update a page's metadata.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    changes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        changes = {k: v for k, v in {
+            "title": title, "description": description, "icon": icon, "is_public": is_public,
+        }.items() if v is not None}
+        return confirm_required("update page", {"page_id": page_id}, changes)
     return docs.update_page(page_id, title, description, icon, is_public)
 
 
 @mcp.tool()
-def suppa_delete_page(page_id: int) -> str:
-    """Delete a page."""
+def suppa_delete_page(page_id: int, confirm: bool = False) -> str:
+    """Delete a page.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    deletes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        return confirm_required("delete page", {"page_id": page_id})
     return docs.delete_page(page_id)
 
 
@@ -276,14 +319,26 @@ def suppa_insert_block(
 
 
 @mcp.tool()
-def suppa_update_block(block_id: int, title: str | None = None, properties_json: str | None = None) -> str:
-    """Update a block's content. Provide title (text/HTML) or full properties_json."""
+def suppa_update_block(block_id: int, title: str | None = None, properties_json: str | None = None,
+                       confirm: bool = False) -> str:
+    """Update a block's content. Provide title (text/HTML) or full properties_json.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    changes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        changes = {k: v for k, v in {"title": title, "properties_json": properties_json}.items() if v is not None}
+        return confirm_required("update block", {"block_id": block_id}, changes)
     return docs.update_block(block_id, title, properties_json)
 
 
 @mcp.tool()
-def suppa_delete_block(block_id: int) -> str:
-    """Delete a content block."""
+def suppa_delete_block(block_id: int, confirm: bool = False) -> str:
+    """Delete a content block.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    deletes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        return confirm_required("delete block", {"block_id": block_id})
     return docs.delete_block(block_id)
 
 
@@ -395,17 +450,31 @@ def suppa_create_record(entity_name: str, fields_json: str) -> str:
 
 
 @mcp.tool()
-def suppa_update_record(entity_name: str, record_id: int, fields_json: str) -> str:
+def suppa_update_record(entity_name: str, record_id: int, fields_json: str, confirm: bool = False) -> str:
     """Update a record in any entity. fields_json: JSON object of fields to change.
 
     Write relations as {"id": N} and enum fields as {"id": <enumValueId>} —
-    a bare number/string returns HTTP 201 but silently stores null."""
+    a bare number/string returns HTTP 201 but silently stores null.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    changes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        return confirm_required("update record", {"entity": entity_name, "record_id": record_id}, fields_json)
     return entity.update_record(entity_name, record_id, fields_json)
 
 
 @mcp.tool()
-def suppa_delete_record(entity_name: str, record_id: int) -> str:
-    """Delete a record from any entity."""
+def suppa_delete_record(entity_name: str, record_id: int, confirm: bool = False) -> str:
+    """Delete a record (instance) from any entity.
+
+    Removes a single instance, not the entity/schema. Entity definitions and
+    fields are add-only here (create_entity / add_field) — removing or modifying
+    fields is UI-only by design.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    deletes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        return confirm_required("delete record", {"entity": entity_name, "record_id": record_id})
     return entity.delete_record(entity_name, record_id)
 
 
@@ -492,8 +561,18 @@ def suppa_update_form(
     schema_json: str | None = None,
     settings_json: str | None = None,
     module_code: str | None = None,
+    confirm: bool = False,
 ) -> str:
-    """Update a form's name, schema (data.formShema), settings, or module code."""
+    """Update a form's name, schema (data.formShema), settings, or module code.
+
+    APPROVAL GATE: without confirm=true this returns a confirmation request and
+    changes nothing. Get the user's approval, then re-call with confirm=true."""
+    if not confirm:
+        changes = {k: v for k, v in {
+            "name": name, "schema_json": schema_json,
+            "settings_json": settings_json, "module_code": module_code,
+        }.items() if v is not None}
+        return confirm_required("update form", {"form_id": form_id}, changes)
     return forms.update_form(form_id, name, schema_json, settings_json, module_code)
 
 

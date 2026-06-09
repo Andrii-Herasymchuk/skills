@@ -397,6 +397,55 @@ def test_block_custom_order_read():
 
 
 # --------------------------------------------------------------------------
+# Approval gate on delete/update tools (human-in-the-loop)
+# --------------------------------------------------------------------------
+
+def test_confirm_gate():
+    import suppa_mcp.server as srv
+    from suppa_mcp.tools import entity, tasks, docs, forms
+
+    # delete_record: without confirm -> confirmation_required, impl NOT called.
+    called = {"n": 0}
+    orig = entity.delete_record
+    entity.delete_record = lambda *a, **k: called.__setitem__("n", called["n"] + 1) or "[]"
+    try:
+        g = json.loads(srv.suppa_delete_record("Widget", 5))
+        check("delete_record gated without confirm", g.get("status") == "confirmation_required")
+        check("gated delete performs nothing", called["n"] == 0)
+        check("gate names the target", g.get("target") == {"entity": "Widget", "record_id": 5})
+        srv.suppa_delete_record("Widget", 5, confirm=True)
+        check("delete_record runs with confirm=true", called["n"] == 1)
+    finally:
+        entity.delete_record = orig
+
+    # update_record gate carries the proposed changes.
+    orig2 = entity.update_record
+    entity.update_record = lambda *a, **k: "ok"
+    try:
+        g = json.loads(srv.suppa_update_record("Widget", 5, '{"note":"x"}'))
+        check("update_record gated + shows changes",
+              g.get("status") == "confirmation_required" and g.get("proposed_changes") == '{"note":"x"}')
+    finally:
+        entity.update_record = orig2
+
+    # Representative gates across the other domains (task/doc/page/block/form).
+    for tool_name, impl_mod, impl_name, call, target in [
+        ("suppa_delete_task", tasks, "delete_task", lambda: srv.suppa_delete_task(931), {"task_id": 931}),
+        ("suppa_delete_doc", docs, "delete_doc", lambda: srv.suppa_delete_doc(7), {"doc_id": 7}),
+        ("suppa_delete_page", docs, "delete_page", lambda: srv.suppa_delete_page(8), {"page_id": 8}),
+        ("suppa_delete_block", docs, "delete_block", lambda: srv.suppa_delete_block(9), {"block_id": 9}),
+        ("suppa_update_form", forms, "update_form", lambda: srv.suppa_update_form(3, name="x"), {"form_id": 3}),
+    ]:
+        o = getattr(impl_mod, impl_name)
+        setattr(impl_mod, impl_name, lambda *a, **k: "ok")
+        try:
+            g = json.loads(call())
+            check(f"{tool_name} gated", g.get("status") == "confirmation_required" and g.get("target") == target)
+        finally:
+            setattr(impl_mod, impl_name, o)
+
+
+# --------------------------------------------------------------------------
 # Block read hardening + update_block code exemption
 # --------------------------------------------------------------------------
 
@@ -509,6 +558,7 @@ def main():
         test_active_tenant_persists_across_calls,
         test_diagnostics, test_unwrap_envelope, test_count_tasks_paging,
         test_block_unicode_healing, test_block_custom_order_read, test_block_read_hardening,
+        test_confirm_gate,
         test_entity_builder_formats, test_name_map, test_migrate_type_map,
     ]:
         fn()

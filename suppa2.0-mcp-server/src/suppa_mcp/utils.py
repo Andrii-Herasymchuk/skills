@@ -91,3 +91,26 @@ def strip_html(html: str) -> str:
 def json_response(data) -> str:
     """Convert data to a compact JSON string for MCP tool response."""
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+
+
+def confirm_required(action: str, target: dict, proposed_changes=None) -> str:
+    """Approval-gate response returned by a mutating tool called without ``confirm=True``.
+
+    The operation is NOT performed. The agent must surface this to the user, get
+    explicit approval, then re-call the same tool with ``confirm=true``. This is the
+    human-in-the-loop guard for destructive (delete) and modifying (update) actions.
+    """
+    body = {
+        "status": "confirmation_required",
+        "action": action,
+        "target": target,
+        "message": (
+            f"⚠️ APPROVAL REQUIRED before this {action} — it was NOT performed. "
+            "Do not proceed on your own: show the target to the user (read the record "
+            "first if it may be important), get explicit approval, then re-call this tool "
+            "with confirm=true."
+        ),
+    }
+    if proposed_changes is not None:
+        body["proposed_changes"] = proposed_changes
+    return json_response(body)

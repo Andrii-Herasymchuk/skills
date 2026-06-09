@@ -10,7 +10,7 @@ your machine and is never exposed to the AI agent.
 
 ## Contents
 
-- [`suppa2.0-mcp-server/`](suppa2.0-mcp-server/) — the server (50 tools)
+- [`suppa2.0-mcp-server/`](suppa2.0-mcp-server/) — the server (57 tools)
   - [README](suppa2.0-mcp-server/README.md) — install, configuration, tool reference
   - [CONNECT.md](suppa2.0-mcp-server/CONNECT.md) — step‑by‑step plan to connect it
     to any agent (Claude Desktop, VS Code Copilot, Cursor, Windsurf) and use it
