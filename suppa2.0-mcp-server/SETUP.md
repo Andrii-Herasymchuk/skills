@@ -75,7 +75,7 @@ echo "$DIR/suppa2.0-mcp-server/.venv/bin/python"           # ← path for the co
 ### Claude Code (CLI / IDE)
 
 ```bash
-claude mcp add suppa-2.0 --scope user -- uvx suppa-mcp
+claude mcp add suppa-2.0 --scope user -- uvx --refresh suppa-mcp
 claude mcp list          # → suppa-2.0
 ```
 
@@ -91,7 +91,7 @@ Claude Desktop → **Settings → Developer → Edit Config**. This opens
 ```json
 {
   "mcpServers": {
-    "suppa-2.0": { "command": "uvx", "args": ["suppa-mcp"] }
+    "suppa-2.0": { "command": "uvx", "args": ["--refresh", "suppa-mcp"] }
   }
 }
 ```
@@ -105,7 +105,7 @@ Then fully quit and reopen Claude Desktop (on macOS, **Cmd+Q**).
 > that full path as `command`:
 >
 > ```json
-> { "mcpServers": { "suppa-2.0": { "command": "/opt/homebrew/bin/uvx", "args": ["suppa-mcp"] } } }
+> { "mcpServers": { "suppa-2.0": { "command": "/opt/homebrew/bin/uvx", "args": ["--refresh", "suppa-mcp"] } } }
 > ```
 >
 > On Windows escape backslashes (`C:\\Users\\you\\.local\\bin\\uvx.exe`).
@@ -188,11 +188,14 @@ org level — **not** on each device.
 
 ## Updating
 
-With `uvx`, there's nothing to do — it resolves the latest published release.
-To force the newest version immediately (bypass uv's cache):
+The recommended config launches `uvx --refresh suppa-mcp`, so each time the
+client starts the server uv re-resolves and pulls the latest published release —
+nothing to do but **restart the client**. (Plain `uvx suppa-mcp` without
+`--refresh` would keep using uv's cached version.) To verify or force-refresh
+manually:
 
 ```bash
-uvx --refresh suppa-mcp --version      # or pin: uvx suppa-mcp@1.0.1
+uvx --refresh suppa-mcp --version      # or pin: uvx suppa-mcp@1.0.9
 ```
 
 If you used `uv tool install`: `uv tool upgrade suppa-mcp`.
@@ -239,10 +242,10 @@ Set these in the client's `env` block only if you need them; none are required.
 # 1. one-time: install uv  (winget install astral-sh.uv / brew install uv)
 
 # 2a. Claude Code
-claude mcp add suppa-2.0 --scope user -- uvx suppa-mcp
+claude mcp add suppa-2.0 --scope user -- uvx --refresh suppa-mcp
 
 # 2b. Claude Desktop → Settings → Developer → Edit Config:
-#     { "mcpServers": { "suppa-2.0": { "command": "uvx", "args": ["suppa-mcp"] } } }
+#     { "mcpServers": { "suppa-2.0": { "command": "uvx", "args": ["--refresh", "suppa-mcp"] } } }
 #     then restart
 
 # 3. in the chat:  "log in to Suppa modern.suppa.me"  →  "run Suppa diagnostics"

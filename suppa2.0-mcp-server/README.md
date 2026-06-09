@@ -18,7 +18,7 @@ MCP (Model Context Protocol) server for the [Suppa platform](https://modern.supp
 demand (the Python equivalent of `npx`), so there's nothing to install or update:
 
 ```json
-{ "mcpServers": { "suppa-2.0": { "command": "uvx", "args": ["suppa-mcp"] } } }
+{ "mcpServers": { "suppa-2.0": { "command": "uvx", "args": ["--refresh", "suppa-mcp"] } } }
 ```
 
 Or install the command explicitly:

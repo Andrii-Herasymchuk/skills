@@ -170,19 +170,19 @@ python -m suppa_mcp   # should start and wait on stdio (Ctrl+C to exit)
 
 Two launch styles work in every MCP client:
 
-- **`uvx suppa-mcp`** — zero install, always the latest published version (recommended).
+- **`uvx --refresh suppa-mcp`** — zero install; `--refresh` re-resolves on each launch so you always get the latest published version (recommended).
 - **`python -m suppa_mcp`** — when you installed the package (§2.2).
 
 The server label (the key under `mcpServers`) is yours to choose; these examples
 use **`suppa-2.0`**.
 
-**Recommended config (uvx, zero install):**
+**Recommended config (uvx, zero install — `--refresh` always pulls the latest on start):**
 ```json
 {
   "mcpServers": {
     "suppa-2.0": {
       "command": "uvx",
-      "args": ["suppa-mcp"],
+      "args": ["--refresh", "suppa-mcp"],
       "env": { "SUPPA_API_KEY": "your-token-here" }
     }
   }
@@ -253,7 +253,7 @@ in your system keychain — no token in chat, no token on disk.
 
 To register the server manually instead, run:
 ```bash
-claude mcp add suppa-2.0 -- uvx suppa-mcp        # or: -- python -m suppa_mcp
+claude mcp add suppa-2.0 -- uvx --refresh suppa-mcp   # or: -- python -m suppa_mcp
 ```
 Claude Code stores the server config in `~/.claude.json` under your user profile.
 Provide the token via your shell environment (`SUPPA_API_KEY`) so it is not
