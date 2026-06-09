@@ -1,7 +1,7 @@
 {
   "// note": "Fallback Claude Desktop config if the 'suppa-mcp' command is not on PATH. Uses an explicit Python interpreter + module. Set 'command' to the python.exe that has suppa_mcp installed (run 'where.exe python'), and 'cwd' to this project folder.",
   "mcpServers": {
-    "suppa": {
+    "suppa-2.0": {
       "command": "C:/Python314/python.exe",
       "args": ["-m", "suppa_mcp"],
       "cwd": "D:/skills/suppa2.0-mcp-server",

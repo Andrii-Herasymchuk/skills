@@ -65,10 +65,15 @@ def jwt_exp(token: str) -> float:
 
 
 def _iso_to_epoch(value: str) -> float:
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # An offset-less timestamp is treated as UTC (not host-local), so token
+        # expiries don't skew by the machine's timezone.
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
     except Exception:  # noqa: BLE001
         return 0.0
 

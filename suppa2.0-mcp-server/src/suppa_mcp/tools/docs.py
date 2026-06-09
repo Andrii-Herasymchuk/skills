@@ -8,7 +8,7 @@ from suppa_mcp.http_client import (
     make_request, data_url, custom_order_url, search_entity,
     select_entity, insert_entity, update_entity, remove_entity,
 )
-from suppa_mcp.utils import make_filter, strip_html, json_response
+from suppa_mcp.utils import make_filter, strip_html, json_response, wrap_html, unescape_unicode
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +84,8 @@ def _build_block_properties(btype: str, title: str = "", table: dict | None = No
         return table
     if btype == "divider":
         return {}
-    props: dict = {"title": title if title.strip().startswith("<") else f"<p>{title}</p>"}
+    # Heal \uXXXX-escaped text for prose blocks; leave code/source verbatim.
+    props: dict = {"title": wrap_html(title, heal=btype != "code")}
     if btype == "code":
         props["language"] = ""
     if btype == "checkList":
@@ -99,6 +100,10 @@ def _blocks_from_json(page_id: int, blocks_json: str) -> list[dict]:
         btype = bd.get("type", "text")
         if isinstance(bd.get("properties"), dict):
             props = bd["properties"]
+            # Heal \uXXXX-escaped title text even on the explicit-properties path
+            # (skip code, where such sequences may be genuine source).
+            if btype != "code" and isinstance(props.get("title"), str):
+                props["title"] = unescape_unicode(props["title"])
         else:
             props = _build_block_properties(btype, bd.get("title", ""), bd.get("table"))
         insert_fields.append({
@@ -110,15 +115,56 @@ def _blocks_from_json(page_id: int, blocks_json: str) -> list[dict]:
     return insert_fields
 
 
+def _custom_order_by(page_id: int) -> list[dict]:
+    """The orderBy that returns PageBlocks in display (custom) order.
+
+    Block order lives in a custom-order index, not a scalar field, so it must be
+    read with the platform's ``#custom_order`` orderBy function keyed by the page
+    context — exactly as the Suppa UI does. A plain orderBy returns insertion order.
+    """
+    return [{"field": "page", "order": "desc", "function": "#custom_order", "args": [page_id]}]
+
+
+def _flatten_block_tree(rows: list, _seen: set | None = None) -> list:
+    """Depth-first flatten of the parent/children tree, preserving order.
+
+    The custom-order read returns only top-level blocks (parent IS null) with
+    their nested blocks under ``children`` (#expand_tree). Downstream helpers want
+    a single ordered list, so we inline the children in place and drop the now
+    redundant nested arrays. Defensive against a malformed response: non-dict
+    rows and non-list ``children`` are skipped, and ids are de-duplicated so an
+    includeDeletedRelations echo can't surface the same block twice.
+    """
+    seen = _seen if _seen is not None else set()
+    out: list = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        children = r.pop("children", None)
+        bid = r.get("id")
+        if bid is not None and bid in seen:
+            continue
+        if bid is not None:
+            seen.add(bid)
+        out.append(r)
+        if isinstance(children, list) and children:
+            out.extend(_flatten_block_tree(children, seen))
+    return out
+
+
 def _fetch_blocks(page_id: int) -> list:
-    """Fetch all blocks on a page (used by get_blocks and read_page)."""
-    return search_entity(
-        ENTITY_PAGE_BLOCKS,
-        [make_filter("page", {"id": page_id})],
-        BLOCK_FIELDS,
-        limit=300,
-        order_by=[],
-    )
+    """Fetch a page's blocks in custom (display) order (used by get_blocks/read_page)."""
+    body = {
+        "fields": BLOCK_FIELDS,
+        "conditions": {"operator": "and", "filters": [
+            {"field": "page.id", "comparator": "=", "value": page_id},
+            {"field": "parent", "comparator": "=", "value": None},
+        ]},
+        "orderBy": _custom_order_by(page_id),
+        "includeDeletedRelations": True,
+    }
+    rows = make_request("POST", data_url(ENTITY_PAGE_BLOCKS, "select") + "?markAsView=false", body)
+    return _flatten_block_tree(rows if isinstance(rows, list) else [])
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +191,7 @@ def get_doc(doc_id: int) -> str:
 
 def create_doc(title: str, is_public: bool = False) -> str:
     """Create a new document."""
-    result = insert_entity(ENTITY_DOCS, [{"title": title, "isPublic": is_public}])
+    result = insert_entity(ENTITY_DOCS, [{"title": unescape_unicode(title), "isPublic": is_public}])
     return json_response(result[0] if result else None)
 
 
@@ -153,7 +199,7 @@ def update_doc(doc_id: int, title: Optional[str] = None, is_public: Optional[boo
     """Update a document's title or visibility."""
     fields: dict = {}
     if title is not None:
-        fields["title"] = title
+        fields["title"] = unescape_unicode(title)
     if is_public is not None:
         fields["isPublic"] = is_public
     if not fields:
@@ -197,11 +243,11 @@ def create_page(
     icon: Optional[str] = None,
 ) -> str:
     """Create a new page in a document."""
-    fields: dict = {"doc": {"id": doc_id}, "title": title}
+    fields: dict = {"doc": {"id": doc_id}, "title": unescape_unicode(title)}
     if parent_id:
         fields["parent"] = {"id": parent_id}
     if description:
-        fields["description"] = description
+        fields["description"] = unescape_unicode(description)
     if icon:
         fields["icon"] = icon
     result = insert_entity(ENTITY_PAGES, [fields])
@@ -218,9 +264,9 @@ def update_page(
     """Update a page's metadata."""
     fields: dict = {}
     if title is not None:
-        fields["title"] = title
+        fields["title"] = unescape_unicode(title)
     if description is not None:
-        fields["description"] = description
+        fields["description"] = unescape_unicode(description)
     if icon is not None:
         fields["icon"] = icon
     if is_public is not None:
@@ -303,7 +349,11 @@ def update_block(block_id: int, title: Optional[str] = None, properties_json: Op
     if properties_json:
         fields["properties"] = json.loads(properties_json)
     elif title is not None:
-        fields["properties"] = {"title": title if title.strip().startswith("<") else f"<p>{title}</p>"}
+        # The title path heals \uXXXX escapes — but not for code blocks, where the
+        # escapes may be genuine source. update_block has no type arg, so look it up.
+        existing = select_entity(ENTITY_PAGE_BLOCKS, [make_filter("id", block_id)], {"id": True, "type": True})
+        is_code = isinstance(existing, dict) and existing.get("type") == "code"
+        fields["properties"] = {"title": wrap_html(title, heal=not is_code)}
     else:
         return json_response({"error": "Provide title or properties_json"})
     result = update_entity(ENTITY_PAGE_BLOCKS, block_id, fields)

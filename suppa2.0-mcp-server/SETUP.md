@@ -75,8 +75,8 @@ echo "$DIR/suppa2.0-mcp-server/.venv/bin/python"           # ← path for the co
 ### Claude Code (CLI / IDE)
 
 ```bash
-claude mcp add suppa --scope user -- uvx suppa-mcp
-claude mcp list          # → suppa
+claude mcp add suppa-2.0 --scope user -- uvx suppa-mcp
+claude mcp list          # → suppa-2.0
 ```
 
 Scopes: `--scope user` = all your projects; `--scope project` = shared via the
@@ -91,7 +91,7 @@ Claude Desktop → **Settings → Developer → Edit Config**. This opens
 ```json
 {
   "mcpServers": {
-    "suppa": { "command": "uvx", "args": ["suppa-mcp"] }
+    "suppa-2.0": { "command": "uvx", "args": ["suppa-mcp"] }
   }
 }
 ```
@@ -105,18 +105,18 @@ Then fully quit and reopen Claude Desktop (on macOS, **Cmd+Q**).
 > that full path as `command`:
 >
 > ```json
-> { "mcpServers": { "suppa": { "command": "/opt/homebrew/bin/uvx", "args": ["suppa-mcp"] } } }
+> { "mcpServers": { "suppa-2.0": { "command": "/opt/homebrew/bin/uvx", "args": ["suppa-mcp"] } } }
 > ```
 >
 > On Windows escape backslashes (`C:\\Users\\you\\.local\\bin\\uvx.exe`).
 >
-> If you already have other servers, add `"suppa": {…}` inside the existing
+> If you already have other servers, add `"suppa-2.0": {…}` inside the existing
 > `"mcpServers"` object — don't overwrite the file.
 >
 > **From-source install instead?** Point at the venv Python from step 1:
 > `"command": "<…/.venv/…/python>", "args": ["-m", "suppa_mcp"]`.
 
-After restart you should see the **suppa** tools (57 of them) in the tool
+After restart you should see the **suppa-2.0** tools (57 of them) in the tool
 picker / via `/mcp`.
 
 ---
@@ -239,10 +239,10 @@ Set these in the client's `env` block only if you need them; none are required.
 # 1. one-time: install uv  (winget install astral-sh.uv / brew install uv)
 
 # 2a. Claude Code
-claude mcp add suppa --scope user -- uvx suppa-mcp
+claude mcp add suppa-2.0 --scope user -- uvx suppa-mcp
 
 # 2b. Claude Desktop → Settings → Developer → Edit Config:
-#     { "mcpServers": { "suppa": { "command": "uvx", "args": ["suppa-mcp"] } } }
+#     { "mcpServers": { "suppa-2.0": { "command": "uvx", "args": ["suppa-mcp"] } } }
 #     then restart
 
 # 3. in the chat:  "log in to Suppa modern.suppa.me"  →  "run Suppa diagnostics"

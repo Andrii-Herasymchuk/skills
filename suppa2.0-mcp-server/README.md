@@ -18,7 +18,7 @@ MCP (Model Context Protocol) server for the [Suppa platform](https://modern.supp
 demand (the Python equivalent of `npx`), so there's nothing to install or update:
 
 ```json
-{ "mcpServers": { "suppa": { "command": "uvx", "args": ["suppa-mcp"] } } }
+{ "mcpServers": { "suppa-2.0": { "command": "uvx", "args": ["suppa-mcp"] } } }
 ```
 
 Or install the command explicitly:
@@ -64,7 +64,7 @@ into `claude_desktop_config.json` (Windows: `%APPDATA%/Claude/`, macOS:
 ```json
 {
   "mcpServers": {
-    "suppa": {
+    "suppa-2.0": {
       "command": "suppa-mcp",
       "env": {
         "SUPPA_API_KEY": "YOUR_TOKEN_HERE",
@@ -76,7 +76,7 @@ into `claude_desktop_config.json` (Windows: `%APPDATA%/Claude/`, macOS:
 ```
 
 **VS Code Copilot** — already wired in [`.vscode/mcp.json`](../.vscode/mcp.json);
-it prompts for the token in a masked input. Start the `suppa` server from the
+it prompts for the token in a masked input. Start the `suppa-2.0` server from the
 MCP view.
 
 **Cursor / Windsurf / Cline** — use [`examples/cursor_mcp.json`](examples/cursor_mcp.json)

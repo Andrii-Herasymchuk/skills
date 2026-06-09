@@ -8,7 +8,7 @@
     }
   ],
   "servers": {
-    "suppa": {
+    "suppa-2.0": {
       "type": "stdio",
       "command": "python",
       "args": ["-m", "suppa_mcp"],

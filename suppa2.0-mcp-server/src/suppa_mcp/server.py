@@ -5,7 +5,7 @@ from mcp.server.fastmcp import FastMCP
 from suppa_mcp.tools import tasks, docs, entity, forms, migrate
 
 mcp = FastMCP(
-    "suppa",
+    "suppa-2.0",
     instructions="""Suppa Platform MCP Server — provides tools to manage Tasks, Docs/Pages, Entities, and Forms on modern.suppa.me.
 
 Key concepts:

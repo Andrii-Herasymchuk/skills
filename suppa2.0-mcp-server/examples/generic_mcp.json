@@ -1,7 +1,7 @@
 {
   "// note": "Generic MCP client config (Windsurf, Cline, etc.). Replace YOUR_TOKEN_HERE. If 'suppa-mcp' is not found, replace command with your python path and args ['-m','suppa_mcp'] plus a 'cwd' to this project.",
   "mcpServers": {
-    "suppa": {
+    "suppa-2.0": {
       "command": "suppa-mcp",
       "args": [],
       "env": {

@@ -1,7 +1,7 @@
 {
   "// note": "Cursor MCP config. Add to ~/.cursor/mcp.json (global) or .cursor/mcp.json (per-project). Replace YOUR_TOKEN_HERE.",
   "mcpServers": {
-    "suppa": {
+    "suppa-2.0": {
       "command": "suppa-mcp",
       "env": {
         "SUPPA_API_KEY": "YOUR_TOKEN_HERE",

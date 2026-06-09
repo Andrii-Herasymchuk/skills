@@ -32,7 +32,7 @@ Suppa-aware development environment. Everything here works together with the
    pip install -e .
    ```
 2. **Start the MCP server**: open `.vscode/mcp.json` and click **Start** on the
-   `suppa` server, or run **MCP: List Servers** from the Command Palette. You'll be
+   `suppa-2.0` server, or run **MCP: List Servers** from the Command Palette. You'll be
    prompted for your `SUPPA_API_KEY` (use a **user JWT** for full Tasks access). VS Code
    stores it securely — it is not written to disk in plain text.
 3. **Pick the agent**: in Copilot Chat, open the agent picker and choose

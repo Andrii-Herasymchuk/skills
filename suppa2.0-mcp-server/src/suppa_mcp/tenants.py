@@ -17,7 +17,6 @@ tokens transparently before each request.
 from __future__ import annotations
 
 import json
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -90,20 +89,30 @@ def _default_context() -> TenantContext:
 # Active tenant
 # --------------------------------------------------------------------------
 
-_active: ContextVar[Optional[TenantContext]] = ContextVar("active_tenant", default=None)
+# Deliberately a plain module global, NOT a ContextVar. FastMCP dispatches each
+# tool call in its own execution context (a fresh asyncio task, and in some
+# versions a worker thread), so a ContextVar set inside suppa_use_tenant is
+# discarded before the next tool call runs — every subsequent request then
+# silently falls back to the env default tenant (verified by
+# test_active_tenant_persists_across_calls). The active tenant is a process-wide
+# session setting (one logical session per stdio process), so a module global is
+# the correct scope: it persists across all tool invocations. (Calls are
+# serialized by blocking I/O today; if a future runtime runs tools truly
+# concurrently, guard _active and the diagnostics save/restore with a lock.)
+_active: Optional[TenantContext] = None
 
 
 def current() -> TenantContext:
     """Return the active tenant, falling back to the env-configured default."""
-    ctx = _active.get()
-    if ctx is None:
-        ctx = _default_context()
-        _active.set(ctx)
-    return ctx
+    global _active
+    if _active is None:
+        _active = _default_context()
+    return _active
 
 
 def set_active(ctx: TenantContext) -> None:
-    _active.set(ctx)
+    global _active
+    _active = ctx
 
 
 def activate(base_url: str, host: str) -> TenantContext:

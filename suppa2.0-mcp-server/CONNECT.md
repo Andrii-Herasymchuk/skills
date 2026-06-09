@@ -36,10 +36,22 @@ in the model context.
   - an ** API key** (Docs/Entities/Forms/Users).
 
 ### 2.2 Install the server
+
+**Recommended — zero install via `uvx`.** If you have [uv](https://docs.astral.sh/uv/)
+(`pip install uv`, `winget install astral-sh.uv`, or `brew install uv`), you don't
+install anything by hand — point your agent at `uvx suppa-mcp` and uv fetches the
+published package (and even a Python runtime) on first run. This is the Python
+equivalent of `npx`; the package is on **PyPI** as `suppa-mcp`, so an
+`npx`/npm config will **not** work. Skip to §3.
+
+For a pinned/editable checkout instead:
 ```bash
 # from a clone of the repo
 cd suppa2.0-mcp-server
 pip install -e .
+
+# …or directly from PyPI
+pip install suppa-mcp
 
 # …or directly from the repository
 pip install "git+https://git.modern-expo.com/asu/me-development/skills.git#subdirectory=suppa2.0-mcp-server"
@@ -156,8 +168,26 @@ python -m suppa_mcp   # should start and wait on stdio (Ctrl+C to exit)
 
 ## 3. Connect your agent
 
-Every MCP client uses the same launch command:
-`python -m suppa_mcp` with the env var set.
+Two launch styles work in every MCP client:
+
+- **`uvx suppa-mcp`** — zero install, always the latest published version (recommended).
+- **`python -m suppa_mcp`** — when you installed the package (§2.2).
+
+The server label (the key under `mcpServers`) is yours to choose; these examples
+use **`suppa-2.0`**.
+
+**Recommended config (uvx, zero install):**
+```json
+{
+  "mcpServers": {
+    "suppa-2.0": {
+      "command": "uvx",
+      "args": ["suppa-mcp"],
+      "env": { "SUPPA_API_KEY": "your-token-here" }
+    }
+  }
+}
+```
 
 ### Claude Desktop
 Edit `claude_desktop_config.json`
@@ -165,7 +195,7 @@ Edit `claude_desktop_config.json`
 ```json
 {
   "mcpServers": {
-    "suppa": {
+    "suppa-2.0": {
       "command": "python",
       "args": ["-m", "suppa_mcp"],
       "env": { "SUPPA_API_KEY": "your-token-here" }
@@ -189,7 +219,7 @@ storage (OS keychain) and never written to disk or sent to the chat:
     }
   ],
   "servers": {
-    "suppa": {
+    "suppa-2.0": {
       "command": "python",
       "args": ["-m", "suppa_mcp"],
       "env": { "SUPPA_API_KEY": "${input:suppa-token}" }
@@ -197,14 +227,14 @@ storage (OS keychain) and never written to disk or sent to the chat:
   }
 }
 ```
-Start the `suppa` server (or open Copilot Chat **Agent** mode) → VS Code shows the
+Start the `suppa-2.0` server (or open Copilot Chat **Agent** mode) → VS Code shows the
 masked prompt once → the `suppa_*` tools appear in the tool picker.
 
 ### Cursor
 `Settings → MCP → Add new server`:
 ```json
 {
-  "suppa": {
+  "suppa-2.0": {
     "command": "python",
     "args": ["-m", "suppa_mcp"],
     "env": { "SUPPA_API_KEY": "your-token-here" }
@@ -223,13 +253,13 @@ in your system keychain — no token in chat, no token on disk.
 
 To register the server manually instead, run:
 ```bash
-claude mcp add suppa -- python -m suppa_mcp
+claude mcp add suppa-2.0 -- uvx suppa-mcp        # or: -- python -m suppa_mcp
 ```
 Claude Code stores the server config in `~/.claude.json` under your user profile.
 Provide the token via your shell environment (`SUPPA_API_KEY`) so it is not
 written into a shared config file.
 
-Start a new session and verify with `/mcp` — you should see **suppa** with 50 tools listed.
+Start a new session and verify with `/mcp` — you should see **suppa-2.0** with 57 tools listed.
 
 > Never paste real tokens into the chat, into a committed `.env`, or into a
 > shared config. Prefer the masked modal prompt or your own shell environment.

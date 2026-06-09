@@ -65,6 +65,8 @@ def test_token_helpers():
     check("jwt_exp reads exp", abs(auth.jwt_exp(jwt(far)) - int(far)) < 1)
     check("jwt_exp bad token -> 0", auth.jwt_exp("not-a-jwt") == 0.0)
     check("iso_to_epoch parses", auth._iso_to_epoch("2026-06-14T08:11:51+00:00") > 0)
+    check("iso_to_epoch treats naive as UTC",
+          abs(auth._iso_to_epoch("2026-06-14T08:11:51") - auth._iso_to_epoch("2026-06-14T08:11:51+00:00")) < 1)
 
     body = {
         "access": {"token": "A", "expiredAt": "2099-01-01T00:00:00+00:00"},
@@ -231,6 +233,34 @@ def test_legacy_registry_migration():
           "prod.modern.me" in reg and reg["prod.modern.me"]["alias"] == "prod")
 
 
+def test_active_tenant_persists_across_calls():
+    """The active tenant must survive across separate tool invocations.
+
+    FastMCP runs each sync tool in its own worker thread, so the active tenant
+    must live in process-global state, not a ContextVar (which is per-thread and
+    would reset to the env default on the next call — the bug this guards). We
+    reproduce that dispatch by switching tenants in one worker thread and reading
+    it back from a different one.
+    """
+    import concurrent.futures as cf
+
+    reset()
+    tenants.set_active(tenants._default_context())  # start at the env default
+
+    # suppa_use_tenant runs in worker thread A.
+    with cf.ThreadPoolExecutor(max_workers=1) as ex:
+        switched = json.loads(ex.submit(tenants.use_tenant, "https://testing.stage.suppa.me").result())
+    check("use_tenant activates the requested tenant", switched["host"] == "testing.stage.suppa.me")
+
+    # A later tool call runs in a *different* worker thread B — it must still see it.
+    with cf.ThreadPoolExecutor(max_workers=1) as ex:
+        host_after = ex.submit(lambda: tenants.current().host).result()
+    check("active tenant persists into the next tool call", host_after == "testing.stage.suppa.me")
+    check("active tenant persists in the main thread", tenants.current().host == "testing.stage.suppa.me")
+
+    tenants.set_active(tenants._default_context())  # don't leak into later tests
+
+
 def test_diagnostics():
     reset()
     tenants.register("https://testing.modern.me", "testing.modern.me")
@@ -301,6 +331,103 @@ def test_count_tasks_paging():
         tasks.search_entity = orig
     check("count_tasks counts across pages", out.get("count") == 250)
     check("count_tasks stops on short page", calls["n"] == 2 and "capped" not in out)
+
+
+# --------------------------------------------------------------------------
+# Block content healing: \uXXXX-escaped text from ensure_ascii clients
+# --------------------------------------------------------------------------
+
+def test_block_unicode_healing():
+    from suppa_mcp.tools import docs
+    from suppa_mcp.utils import unescape_unicode
+
+    # Inputs are genuine \uXXXX literal runs (the bug, written with doubled
+    # backslashes); expected outputs are real chars: en-dash, guillemets, emoji.
+    escaped = "\\u041e\\u043d\\u043e (R1\\u2013R6) \\u00abx\\u00bb \\ud83d\\udca1"
+    check("healer decodes \\uXXXX incl. surrogate pair", unescape_unicode(escaped) == "Оно (R1–R6) «x» 💡")
+    check("healer idempotent on real text", unescape_unicode("Оно «x» 💡") == "Оно «x» 💡")
+    check("healer keeps non-escape backslash", unescape_unicode("C:\\users\\n") == "C:\\users\\n")
+    check("healer leaves lone surrogate", unescape_unicode("\\ud83d nope") == "\\ud83d nope")
+    check("healer no-op on plain ascii", unescape_unicode("hello") == "hello")
+    # \UXXXXXXXX can exceed the Unicode range — must not crash, left untouched.
+    check("healer leaves out-of-range \\U untouched", unescape_unicode("\\U00110000") == "\\U00110000")
+    check("healer leaves huge \\U untouched", unescape_unicode("x\\UFFFFFFFFy") == "x\\UFFFFFFFFy")
+
+    # Prose block heals; code block keeps the \u literal verbatim.
+    bj = json.dumps([{"type": "callout", "title": "\\u041e\\u043a"}], ensure_ascii=False)
+    check("callout block healed", docs._blocks_from_json(1, bj)[0]["properties"]["title"] == "<p>Ок</p>")
+    code_bj = json.dumps([{"type": "code", "title": "x=\\u0041"}], ensure_ascii=False)
+    check("code block left verbatim", "\\u0041" in docs._blocks_from_json(1, code_bj)[0]["properties"]["title"])
+    # Explicit-properties path heals the title too (non-code).
+    ep = json.dumps([{"type": "text", "properties": {"title": "<p>\\u0410</p>"}}], ensure_ascii=False)
+    check("explicit-properties title healed", docs._blocks_from_json(1, ep)[0]["properties"]["title"] == "<p>А</p>")
+
+
+# --------------------------------------------------------------------------
+# Block read order: must use the #custom_order orderBy + flatten the tree
+# --------------------------------------------------------------------------
+
+def test_block_custom_order_read():
+    from suppa_mcp.tools import docs
+
+    captured = {}
+    # Top-level [X(children X1,X2), Y]; flatten must be depth-first, children dropped.
+    tree = [
+        {"id": 10, "properties": {"title": "<p>X</p>"}, "children": [
+            {"id": 11, "properties": {"title": "<p>X1</p>"}, "children": []},
+            {"id": 12, "properties": {"title": "<p>X2</p>"}, "children": []},
+        ]},
+        {"id": 20, "properties": {"title": "<p>Y</p>"}, "children": []},
+    ]
+    orig = docs.make_request
+    docs.make_request = lambda method, path, body=None, **k: captured.update(path=path, body=body) or tree
+    try:
+        rows = docs._fetch_blocks(77)
+    finally:
+        docs.make_request = orig
+
+    ob = captured["body"]["orderBy"][0]
+    check("fetch uses #custom_order function", ob.get("function") == "#custom_order" and ob.get("args") == [77])
+    filters = captured["body"]["conditions"]["filters"]
+    check("fetch filters page.id", any(f.get("field") == "page.id" and f.get("value") == 77 for f in filters))
+    check("fetch filters parent IS null", any(f.get("field") == "parent" and f.get("value") is None for f in filters))
+    check("fetch hits the select endpoint", "/PageBlocks/select" in captured["path"])
+    check("flatten is depth-first in order", [r["id"] for r in rows] == [10, 11, 12, 20])
+    check("flatten drops nested children arrays", all("children" not in r for r in rows))
+
+
+# --------------------------------------------------------------------------
+# Block read hardening + update_block code exemption
+# --------------------------------------------------------------------------
+
+def test_block_read_hardening():
+    from suppa_mcp.tools import docs
+
+    # _flatten_block_tree: non-list children ignored, non-dict skipped, ids de-duped.
+    rows = [
+        {"id": 1, "children": "#expand_tree(10)"},          # un-expanded sentinel -> not a list
+        {"id": 2, "children": [{"id": 3, "children": []}]},
+        {"id": 2, "children": []},                          # duplicate id -> dropped
+        "not-a-dict",                                       # skipped, no crash
+    ]
+    flat = docs._flatten_block_tree(rows)
+    check("flatten survives non-list children + non-dict", [r["id"] for r in flat] == [1, 2, 3])
+    check("flatten de-dupes ids", [r["id"] for r in flat].count(2) == 1)
+
+    # update_block heals a text block but leaves a code block's \u literal intact
+    # (it looks up the block type, since the tool has no type arg).
+    captured = {}
+    orig_sel, orig_upd = docs.select_entity, docs.update_entity
+    docs.update_entity = lambda ent, bid, fields: captured.update(fields=fields) or {}
+    try:
+        docs.select_entity = lambda ent, filt, fields: {"id": 1, "type": "code"}
+        docs.update_block(1, title="x=\\u0041")
+        check("update_block leaves code \\u literal", captured["fields"]["properties"]["title"] == "<p>x=\\u0041</p>")
+        docs.select_entity = lambda ent, filt, fields: {"id": 2, "type": "text"}
+        docs.update_block(2, title="\\u0410")
+        check("update_block heals text block", captured["fields"]["properties"]["title"] == "<p>А</p>")
+    finally:
+        docs.select_entity, docs.update_entity = orig_sel, orig_upd
 
 
 # --------------------------------------------------------------------------
@@ -379,7 +506,9 @@ def main():
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
         test_relogin_required, test_no_session_noop, test_force_refresh, test_401_retry,
         test_header_cookie_rule, test_resolution_and_registry, test_legacy_registry_migration,
+        test_active_tenant_persists_across_calls,
         test_diagnostics, test_unwrap_envelope, test_count_tasks_paging,
+        test_block_unicode_healing, test_block_custom_order_read, test_block_read_hardening,
         test_entity_builder_formats, test_name_map, test_migrate_type_map,
     ]:
         fn()
