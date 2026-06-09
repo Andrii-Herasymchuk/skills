@@ -49,13 +49,18 @@ def _unwrap_envelope(result):
     """Return the inner payload iff ``result`` is a pagination envelope.
 
     An envelope is a dict with exactly one recognised wrapper key holding a
-    list/dict, whose only other keys are pagination metadata. Anything else
+    **list**, whose only other keys are pagination metadata. Anything else
     (a real record, a schema object) is returned unchanged.
+
+    The wrapper value must be a list: pagination envelopes always wrap a list of
+    rows, whereas a real record may legitimately own a *dict* under ``data`` (a
+    Form's ``data`` object, say). Unwrapping a dict value would silently replace
+    the record with its inner field — so we only unwrap lists.
     """
     if not isinstance(result, dict):
         return result
     for key in _ENVELOPE_KEYS:
-        if key in result and isinstance(result[key], (list, dict)):
+        if key in result and isinstance(result[key], list):
             if set(result) - {key} <= _ENVELOPE_META_KEYS:
                 return result[key]
     return result

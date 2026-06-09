@@ -325,7 +325,13 @@ def insert_block(
     res = make_request("POST", data_url(ENTITY_PAGE_BLOCKS, "insert"),
                       {"fields": _blocks_from_json(page_id, blocks_json),
                        "returning": {"id": True, "type": True}})
-    new_ids = [r["id"] for r in res]
+    # The insert action normally returns a list of inserted rows, but an empty
+    # body unwraps to None and some endpoints return a bare dict — coerce before
+    # iterating so a successful-but-empty response can't crash the tool.
+    rows = res if isinstance(res, list) else ([res] if isinstance(res, dict) else [])
+    new_ids = [r["id"] for r in rows if isinstance(r, dict) and r.get("id") is not None]
+    if not new_ids:
+        return json_response({"error": "Insert returned no block ids; nothing to position.", "raw": res})
 
     # Reorder — API reverses multi-block order, so we always reverse
     reorder_body: dict = {

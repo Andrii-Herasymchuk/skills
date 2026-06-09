@@ -116,16 +116,29 @@ def _content_disposition_filename(filename: str) -> str:
     return disposition
 
 
+# Hard ceiling on an upload's size. The whole file is read into memory and the
+# multipart body copies it once more, so an unbounded path is a memory-DoS vector
+# when the file path comes from an agent. 100 MiB is generous for attachments.
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+
 def build_file_upload(meta: dict, file_path: str) -> "tuple[bytes, str]":
     """Build a ``multipart/form-data`` body for ``/api/core/files/upload``.
 
     Returns ``(body_bytes, content_type)``. The ``meta`` JSON part and the binary
     ``files`` part are framed with a random boundary; the filename clause is
     sanitised by :func:`_content_disposition_filename`. Raises ``FileNotFoundError``
-    if ``file_path`` is not a regular file.
+    if ``file_path`` is not a regular file, or ``ValueError`` if it exceeds
+    :data:`MAX_UPLOAD_BYTES`.
     """
     if not os.path.isfile(file_path):
         raise FileNotFoundError(file_path)
+    size = os.path.getsize(file_path)
+    if size > MAX_UPLOAD_BYTES:
+        raise ValueError(
+            f"File is {size} bytes; the upload limit is {MAX_UPLOAD_BYTES} bytes "
+            f"({MAX_UPLOAD_BYTES // (1024 * 1024)} MiB)."
+        )
     filename = os.path.basename(file_path)
     with open(file_path, "rb") as f:
         file_data = f.read()

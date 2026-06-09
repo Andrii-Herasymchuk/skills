@@ -306,6 +306,11 @@ def test_unwrap_envelope():
     # Wrapper key present but a non-meta sibling -> not an envelope.
     check("unwrap keeps dict with foreign sibling",
           u({"data": [1], "name": "x"}) == {"data": [1], "name": "x"})
+    # A wrapper key holding a DICT (not a list) is a real record, never an
+    # envelope — pagination always wraps a list. (Closes the lone-{data:{}} strip.)
+    check("unwrap keeps lone dict-valued data record", u({"data": {"x": 1}}) == {"data": {"x": 1}})
+    check("unwrap keeps dict-valued data + meta",
+          u({"data": {"x": 1}, "total": 1}) == {"data": {"x": 1}, "total": 1})
 
 
 # --------------------------------------------------------------------------
@@ -662,6 +667,101 @@ def test_tasks_attach_delegates():
           calls and calls[0][0] == "Tasks" and calls[0][3] == "attachments")
 
 
+def test_insert_block_response_guard():
+    """insert_block must not crash on an empty/None or dict insert response."""
+    from suppa_mcp.tools import docs
+
+    orig = docs.make_request
+    seen = {}
+    def fake(method, path, body=None, **k):
+        seen["path"] = path
+        if "custom-order" in path:
+            return None  # reorder response is ignored
+        return seen["insert"]  # the insert response under test
+    docs.make_request = fake
+    try:
+        seen["insert"] = None
+        g = json.loads(docs.insert_block(68, '[{"type":"text","title":"x"}]', after_id=10))
+        check("insert_block None response -> error, no crash", g.get("error", "").startswith("Insert returned no"))
+
+        seen["insert"] = {"unexpected": "dict-without-id"}
+        g = json.loads(docs.insert_block(68, '[{"type":"text","title":"x"}]', after_id=10))
+        check("insert_block dict-without-id -> error, no crash", "no block ids" in g.get("error", ""))
+
+        seen["insert"] = [{"id": 501, "type": "text"}, {"id": 502, "type": "text"}]
+        g = json.loads(docs.insert_block(68, '[{"type":"text"},{"type":"text"}]', after_id=10))
+        check("insert_block normal list -> ids", g.get("inserted_ids") == [501, 502])
+    finally:
+        docs.make_request = orig
+
+
+def test_upload_size_guard():
+    """build_file_upload caps size; attach_file_to_record reports it as a clean error."""
+    from suppa_mcp import utils
+    from suppa_mcp.tools import entity
+
+    big = os.path.join(os.environ["SUPPA_MCP_HOME"], "big.bin")
+    with open(big, "wb") as f:
+        f.write(b"x" * 2048)
+
+    orig_max = utils.MAX_UPLOAD_BYTES
+    utils.MAX_UPLOAD_BYTES = 1024
+    raised = False
+    try:
+        try:
+            utils.build_file_upload({"a": 1}, big)
+        except ValueError:
+            raised = True
+        check("build_file_upload raises on oversize", raised)
+
+        # attach_file_to_record must turn that into a structured error, not throw.
+        orig_mr, orig_raw = entity.make_request, entity.make_request_raw_bytes
+        entity.make_request = lambda m, p, b=None, **k: {"id": 9, "fields": [{"name": "doc", "type": "file"}]}
+        entity.make_request_raw_bytes = lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not upload"))
+        try:
+            g = json.loads(entity.attach_file_to_record("E", 1, big))
+            check("attach reports oversize as error (no upload, no throw)",
+                  "Upload failed" in g.get("error", "") and "limit" in g.get("error", ""))
+        finally:
+            entity.make_request, entity.make_request_raw_bytes = orig_mr, orig_raw
+    finally:
+        utils.MAX_UPLOAD_BYTES = orig_max
+
+
+def test_upload_error_contract():
+    """A raised HTTP error during upload becomes a JSON error, not an exception."""
+    from suppa_mcp.tools import entity
+
+    f = os.path.join(os.environ["SUPPA_MCP_HOME"], "ok.txt")
+    with open(f, "wb") as fh:
+        fh.write(b"hi")
+    orig_mr, orig_raw = entity.make_request, entity.make_request_raw_bytes
+    entity.make_request = lambda m, p, b=None, **k: {"id": 9, "fields": [{"name": "doc", "type": "file"}]}
+    def boom(*a, **k):
+        raise RuntimeError("HTTP 413 Payload Too Large")
+    entity.make_request_raw_bytes = boom
+    try:
+        g = json.loads(entity.attach_file_to_record("E", 1, f))
+        check("upload HTTP error -> structured JSON error", "Upload failed: HTTP 413" in g.get("error", ""))
+        check("upload error keeps context", g.get("field") == "doc" and g.get("record_id") == 1)
+    finally:
+        entity.make_request, entity.make_request_raw_bytes = orig_mr, orig_raw
+
+
+def test_resolve_case_insensitive():
+    """resolve() matches a registered host/alias regardless of case (no dup tenant)."""
+    reset()
+    registry.add("testing.modern.me", "testing", "https://testing.modern.me")
+    for variant in ("TESTING", "Testing", "Testing.Modern.Me", "TESTING.MODERN.ME"):
+        r = tenants.resolve(variant)
+        ok = r is not None and r[1] == "testing.modern.me" and r[0] == "https://testing.modern.me"
+        check(f"resolve('{variant}') -> canonical host", ok)
+    # A bare unknown host still normalises to lower-case.
+    r = tenants.resolve("NEW.Host.Io")
+    check("resolve bare host lower-cases", r == ("https://new.host.io", "new.host.io", "new"))
+    reset()
+
+
 def main():
     for fn in [
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
@@ -674,6 +774,8 @@ def main():
         test_entity_builder_formats, test_name_map, test_migrate_type_map,
         test_attachment_filename_safety, test_build_file_upload,
         test_attach_file_to_record, test_tasks_attach_delegates,
+        test_insert_block_response_guard, test_upload_size_guard,
+        test_upload_error_contract, test_resolve_case_insensitive,
     ]:
         fn()
     passed = sum(1 for _, ok in _results if ok)

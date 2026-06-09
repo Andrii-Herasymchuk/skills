@@ -156,27 +156,29 @@ def resolve(name: str) -> Optional[tuple[str, str, str]]:
         return None
 
     reg = registry.load()  # {host: {"alias", "base_url"}}
+    # Hosts and aliases are case-insensitive (DNS is), and users type "TESTING"
+    # or "Testing.Modern.Me". Match case-insensitively so we re-use the stored
+    # tenant instead of registering a mixed-case duplicate with no credentials.
+    key = name.lower()
 
-    # Exact known host.
+    # Known host (exact, then case-insensitive).
     if name in reg:
         return reg[name]["base_url"], name, reg[name]["alias"]
+    for host, info in reg.items():
+        if host.lower() == key or str(info["alias"]).lower() == key:
+            return info["base_url"], host, info["alias"]
 
     # The env default by host or its alias.
     dhost = _default_host()
-    if name in (dhost, _alias_of(dhost), "default"):
+    if key in (dhost.lower(), _alias_of(dhost).lower(), "default"):
         return config.BASE_URL, dhost, _alias_of(dhost)
 
-    # Known alias.
-    for host, info in reg.items():
-        if name == info["alias"]:
-            return info["base_url"], host, info["alias"]
-
-    # Explicit URL or host.
+    # Explicit URL or host (normalise the host to lower-case; leave URL paths be).
     if "://" in name:
         host = _host_of(name)
         return name.rstrip("/"), host, _alias_of(host)
     if "." in name:
-        return f"https://{name}", name, _alias_of(name)
+        return f"https://{key}", key, _alias_of(key)
 
     return None
 

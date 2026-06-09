@@ -322,8 +322,17 @@ def attach_file_to_record(
         "entityName": entity_name,
         "type": None,
     }
-    body, content_type = build_file_upload(meta, file_path)
-    result = make_request_raw_bytes("POST", "/api/core/files/upload", body, content_type)
+    # Keep the error contract consistent with the validation branches above: a
+    # failed build (too large) or upload (HTTP/connection error raised by
+    # make_request_raw_bytes) returns a structured error rather than throwing.
+    try:
+        body, content_type = build_file_upload(meta, file_path)
+        result = make_request_raw_bytes("POST", "/api/core/files/upload", body, content_type)
+    except (OSError, ValueError, RuntimeError) as e:
+        return json_response({
+            "error": f"Upload failed: {e}",
+            "entity": entity_name, "record_id": int(record_id), "field": field_name,
+        })
     return json_response({
         "status": "ok",
         "entity": entity_name,
