@@ -478,6 +478,18 @@ def suppa_delete_record(entity_name: str, record_id: int, confirm: bool = False)
     return entity.delete_record(entity_name, record_id)
 
 
+@mcp.tool()
+def suppa_attach_file_to_record(
+    entity_name: str, record_id: int, file_path: str, field_name: str | None = None
+) -> str:
+    """Attach a local file to a record (instance) of any entity.
+
+    Auto-detects the entity's file/attachment field from its schema; pass
+    field_name only when the entity has more than one file field. Provide the
+    absolute file_path."""
+    return entity.attach_file_to_record(entity_name, record_id, file_path, field_name)
+
+
 # ---------------------------------------------------------------------------
 # Migration connector (Suppa 1.0 -> Suppa 2.0)
 # ---------------------------------------------------------------------------

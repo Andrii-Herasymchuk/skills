@@ -1,8 +1,12 @@
 """Shared utilities: filters, date parsing, HTML helpers."""
 
 import json
+import mimetypes
+import os
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 
 def make_filter(field: str, value, comparator: str = "=") -> dict:
@@ -91,6 +95,63 @@ def strip_html(html: str) -> str:
 def json_response(data) -> str:
     """Convert data to a compact JSON string for MCP tool response."""
     return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+
+
+def _content_disposition_filename(filename: str) -> str:
+    """Build a header-injection-safe ``filename=`` / ``filename*=`` clause.
+
+    The only real injection vectors are CR/LF (which would let a crafted name
+    inject extra multipart headers) and the double-quote/backslash that delimit
+    and escape the quoted value — those are stripped/escaped. Non-ASCII bytes are
+    NOT a security risk and are kept verbatim in ``filename=`` so the platform
+    (which reads that part as UTF-8) round-trips Cyrillic/emoji names intact —
+    replacing them with ``?`` would corrupt the stored name. A best-effort
+    RFC 5987 ``filename*`` is appended for clients that honour it.
+    """
+    name = filename.replace("\r", "").replace("\n", "")
+    quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+    disposition = f'filename="{quoted}"'
+    if any(ord(c) > 127 for c in name):
+        disposition += f"; filename*=UTF-8''{quote(name)}"
+    return disposition
+
+
+def build_file_upload(meta: dict, file_path: str) -> "tuple[bytes, str]":
+    """Build a ``multipart/form-data`` body for ``/api/core/files/upload``.
+
+    Returns ``(body_bytes, content_type)``. The ``meta`` JSON part and the binary
+    ``files`` part are framed with a random boundary; the filename clause is
+    sanitised by :func:`_content_disposition_filename`. Raises ``FileNotFoundError``
+    if ``file_path`` is not a regular file.
+    """
+    if not os.path.isfile(file_path):
+        raise FileNotFoundError(file_path)
+    filename = os.path.basename(file_path)
+    with open(file_path, "rb") as f:
+        file_data = f.read()
+    ctype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+    boundary = "----SuppaBoundary" + uuid.uuid4().hex
+    disposition = _content_disposition_filename(filename)
+    parts = [
+        f"--{boundary}".encode(),
+        # NOTE: the meta part is intentionally a plain form field with NO
+        # Content-Type header. The platform reads it as a JSON *string* and
+        # JSON.parses it; adding `Content-Type: application/json` makes the
+        # server's multipart parser pre-deserialize it to an object, which the
+        # handler then re-parses -> HTTP 500 `"[object Object]" is not valid JSON`.
+        b'Content-Disposition: form-data; name="meta"',
+        b"",
+        json.dumps(meta, ensure_ascii=False).encode("utf-8"),
+        f"--{boundary}".encode(),
+        f'Content-Disposition: form-data; name="files"; {disposition}'.encode("utf-8"),
+        f"Content-Type: {ctype}".encode(),
+        b"",
+        file_data,
+        f"--{boundary}--".encode(),
+        b"",
+    ]
+    return b"\r\n".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
 def confirm_required(action: str, target: dict, proposed_changes=None) -> str:

@@ -116,7 +116,7 @@ Then fully quit and reopen Claude Desktop (on macOS, **Cmd+Q**).
 > **From-source install instead?** Point at the venv Python from step 1:
 > `"command": "<…/.venv/…/python>", "args": ["-m", "suppa_mcp"]`.
 
-After restart you should see the **suppa-2.0** tools (57 of them) in the tool
+After restart you should see the **suppa-2.0** tools (58 of them) in the tool
 picker / via `/mcp`.
 
 ---

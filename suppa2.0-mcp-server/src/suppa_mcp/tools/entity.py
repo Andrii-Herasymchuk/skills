@@ -1,12 +1,16 @@
 """Entity, Schema, Fields, and Enums tools."""
 
 import json
+import os
 from typing import Optional
 
 from suppa_mcp.http_client import (
-    make_request, search_entity, insert_entity,
+    make_request, make_request_raw_bytes, search_entity, insert_entity,
 )
-from suppa_mcp.utils import make_filter, json_response
+from suppa_mcp.utils import build_file_upload, make_filter, json_response
+
+# Builder field types that accept file uploads.
+FILE_FIELD_TYPES = ("file", "multi-file")
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +208,130 @@ def update_record(entity_name: str, record_id: int, fields_json: str) -> str:
     fields = json.loads(fields_json)
     result = update_entity(entity_name, record_id, fields)
     return json_response(result)
+
+
+def _extract_fields(schema) -> list:
+    """Pull the field list out of an entity schema, tolerant of response shape.
+
+    The schema endpoint may return the field list directly, or a dict carrying it
+    under ``fields``/``properties``/``columns``, or a name→def mapping.
+    """
+    if isinstance(schema, list):
+        return [f for f in schema if isinstance(f, dict)]
+    if isinstance(schema, dict):
+        for key in ("fields", "properties", "columns"):
+            val = schema.get(key)
+            if isinstance(val, list):
+                return [f for f in val if isinstance(f, dict)]
+            if isinstance(val, dict):  # name -> definition mapping
+                out = []
+                for name, fdef in val.items():
+                    if isinstance(fdef, dict):
+                        out.append({**fdef, "name": fdef.get("name", name)})
+                return out
+    return []
+
+
+def _file_fields(fields: list) -> list:
+    """Names of file-type fields, definite matches first.
+
+    A field is a definite match when its type is exactly ``file``/``multi-file``;
+    we also accept any other type ending in ``file`` as a tolerant fallback.
+    """
+    definite, fuzzy = [], []
+    for f in fields:
+        name = f.get("name")
+        if not name:
+            continue
+        ftype = str(f.get("type", "")).strip().lower().replace("_", "-")
+        if ftype in FILE_FIELD_TYPES:
+            definite.append(name)
+        elif ftype.endswith("file"):
+            fuzzy.append(name)
+    return definite + fuzzy
+
+
+def _resolve_entity_id(entity_name: str, schema) -> Optional[int]:
+    """Resolve an entity's numeric id (per-tenant) from its schema or the list."""
+    if isinstance(schema, dict) and schema.get("id") is not None:
+        try:
+            return int(schema["id"])
+        except (TypeError, ValueError):
+            pass
+    listing = make_request("GET", "/api/core/schema")
+    if isinstance(listing, list):
+        for e in listing:
+            if isinstance(e, dict) and str(e.get("name", "")) == entity_name and e.get("id") is not None:
+                try:
+                    return int(e["id"])
+                except (TypeError, ValueError):
+                    return None
+    return None
+
+
+def attach_file_to_record(
+    entity_name: str,
+    record_id: int,
+    file_path: str,
+    field_name: Optional[str] = None,
+) -> str:
+    """Upload a local file and attach it to a record (instance) of any entity.
+
+    Detects the entity's file/attachment field automatically: if ``field_name`` is
+    omitted it inspects the schema and uses the single file-type field (``file`` or
+    ``multi-file``). When several file fields exist you must pass ``field_name``.
+    Provide the absolute ``file_path``.
+    """
+    if not os.path.isfile(file_path):
+        return json_response({"error": f"File not found: {file_path}"})
+
+    schema = make_request("GET", f"/api/core/schema/{entity_name}")
+    fields = _extract_fields(schema)
+    if not fields:
+        return json_response({"error": f"Could not read schema for entity '{entity_name}'."})
+
+    file_field_names = _file_fields(fields)
+
+    if field_name:
+        if field_name not in {f.get("name") for f in fields}:
+            return json_response({
+                "error": f"Field '{field_name}' does not exist on '{entity_name}'.",
+                "file_fields_available": file_field_names,
+            })
+    else:
+        if not file_field_names:
+            return json_response({
+                "error": f"Entity '{entity_name}' has no file/attachment field to attach to. "
+                         "Add a 'file' or 'multi-file' field first (suppa_add_field).",
+            })
+        if len(file_field_names) > 1:
+            return json_response({
+                "error": f"Entity '{entity_name}' has multiple file fields; specify field_name.",
+                "file_fields_available": file_field_names,
+            })
+        field_name = file_field_names[0]
+
+    entity_id = _resolve_entity_id(entity_name, schema)
+    if entity_id is None:
+        return json_response({"error": f"Could not resolve numeric id for entity '{entity_name}'."})
+
+    meta = {
+        "entityId": entity_id,
+        "recordId": int(record_id),
+        "entityFieldName": field_name,
+        "entityName": entity_name,
+        "type": None,
+    }
+    body, content_type = build_file_upload(meta, file_path)
+    result = make_request_raw_bytes("POST", "/api/core/files/upload", body, content_type)
+    return json_response({
+        "status": "ok",
+        "entity": entity_name,
+        "record_id": int(record_id),
+        "field": field_name,
+        "file": os.path.basename(file_path),
+        "result": result,
+    })
 
 
 def delete_record(entity_name: str, record_id: int) -> str:

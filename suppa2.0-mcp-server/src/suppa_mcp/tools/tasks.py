@@ -1,17 +1,13 @@
 """Tasks, Comments, Workflows, Stages, Users tools."""
 
-import json
-import os
-import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
 from suppa_mcp.http_client import (
-    make_request_raw_bytes, search_entity,
+    search_entity,
     select_entity, insert_entity, update_entity, remove_entity,
 )
 from suppa_mcp.utils import make_filter, parse_deadline, wrap_html, json_response
-from suppa_mcp import config
 
 
 # ---------------------------------------------------------------------------
@@ -329,46 +325,8 @@ def get_comments(task_id: int, limit: int = 30) -> str:
 
 def attach_file(task_id: int, file_path: str) -> str:
     """Upload a file and attach it to a task. Provide the absolute file path."""
-    if not os.path.isfile(file_path):
-        return json_response({"error": f"File not found: {file_path}"})
-
-    filename = os.path.basename(file_path)
-    with open(file_path, "rb") as f:
-        file_data = f.read()
-
-    import mimetypes
-    ctype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-
-    meta = {
-        "entityId": int(config.TASKS_ENTITY_ID),
-        "recordId": int(task_id),
-        "entityFieldName": "attachments",
-        "entityName": None,
-        "type": None,
-    }
-
-    # Build multipart body (meta JSON part + files part), matching platform API
-    boundary = "----SuppaBoundary" + uuid.uuid4().hex
-    lines = []
-    lines.append(f"--{boundary}".encode())
-    lines.append(b'Content-Disposition: form-data; name="meta"')
-    lines.append(b"")
-    lines.append(json.dumps(meta, ensure_ascii=False).encode("utf-8"))
-    lines.append(f"--{boundary}".encode())
-    lines.append(
-        f'Content-Disposition: form-data; name="files"; filename="{filename}"'.encode("utf-8")
-    )
-    lines.append(f"Content-Type: {ctype}".encode())
-    lines.append(b"")
-    lines.append(file_data)
-    lines.append(f"--{boundary}--".encode())
-    lines.append(b"")
-
-    body = b"\r\n".join(lines)
-    content_type = f"multipart/form-data; boundary={boundary}"
-
-    result = make_request_raw_bytes("POST", "/api/core/files/upload", body, content_type)
-    return json_response(result)
+    from suppa_mcp.tools import entity
+    return entity.attach_file_to_record("Tasks", task_id, file_path, "attachments")
 
 
 def list_workflows(name: Optional[str] = None) -> str:

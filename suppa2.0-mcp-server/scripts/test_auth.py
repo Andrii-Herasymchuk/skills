@@ -550,6 +550,118 @@ def test_migrate_type_map():
     check("relation sub_type maps", mg._RELATION_MAP.get("many-to-many") == "many-to-many")
 
 
+# --------------------------------------------------------------------------
+# File attachments: filename sanitisation + generic attach-to-record logic
+# --------------------------------------------------------------------------
+
+def test_attachment_filename_safety():
+    from suppa_mcp import utils
+
+    # CR/LF stripped (no header injection), quote/backslash escaped.
+    evil = utils._content_disposition_filename('a";\r\nX-Inject: 1\\b.txt')
+    check("filename strips CRLF", "\r" not in evil and "\n" not in evil)
+    check("filename escapes quote+backslash", 'filename="a\\";X-Inject: 1\\\\b.txt"' in evil)
+    check("filename no injected header survives", "\r\nX-Inject" not in evil)
+
+    # Non-ASCII name is KEPT verbatim in filename= (server reads it as UTF-8) and
+    # ALSO gets an RFC 5987 filename* — never replaced with '?'.
+    uni = utils._content_disposition_filename("звіт.pdf")
+    check("non-ascii filename kept verbatim", 'filename="звіт.pdf"' in uni)
+    check("non-ascii filename has filename*", "filename*=UTF-8''" in uni)
+
+
+def test_build_file_upload(tmp=None):
+    from suppa_mcp import utils
+
+    path = os.path.join(os.environ["SUPPA_MCP_HOME"], "att.txt")
+    with open(path, "wb") as f:
+        f.write(b"hello-bytes")
+    meta = {"entityId": 9, "recordId": 1, "entityFieldName": "files", "entityName": "E", "type": None}
+    body, ctype = utils.build_file_upload(meta, path)
+
+    check("upload content-type is multipart", ctype.startswith("multipart/form-data; boundary="))
+    # meta MUST be a plain form field (no Content-Type) or the server double-parses it.
+    check("upload meta part is plain (no Content-Type)",
+          b'name="meta"\r\n\r\n' in body and b'name="meta"\r\nContent-Type' not in body)
+    check("upload carries file bytes", b"hello-bytes" in body)
+    check("upload references field name in meta", b'"entityFieldName": "files"' in body)
+
+    missing = False
+    try:
+        utils.build_file_upload(meta, path + ".nope")
+    except FileNotFoundError:
+        missing = True
+    check("build_file_upload raises on missing file", missing)
+
+
+def test_attach_file_to_record():
+    from suppa_mcp.tools import entity
+
+    path = os.path.join(os.environ["SUPPA_MCP_HOME"], "doc.pdf")
+    with open(path, "wb") as f:
+        f.write(b"%PDF-1.4 test")
+
+    SCHEMAS = {
+        "OneFile": {"id": 41, "fields": [
+            {"name": "title", "type": "text"}, {"name": "scan", "type": "file"}]},
+        "MultiFile": {"id": 42, "fields": [
+            {"name": "a", "type": "file"}, {"name": "b", "type": "multi-file"}]},
+        "NoFile": {"id": 43, "fields": [{"name": "title", "type": "text"}]},
+    }
+    captured = {}
+    orig_mr, orig_raw = entity.make_request, entity.make_request_raw_bytes
+
+    def fake_mr(method, path, body=None, **k):
+        if path.startswith("/api/core/schema/"):
+            return SCHEMAS.get(path.rsplit("/", 1)[1])
+        return None  # entity id resolved from the schema dict, list not needed
+
+    entity.make_request = fake_mr
+    entity.make_request_raw_bytes = lambda m, p, b, c, **k: captured.update(
+        method=m, path=p, ctype=c, body=b) or {"id": 777}
+    try:
+        # 1. single file field is auto-detected
+        r1 = json.loads(entity.attach_file_to_record("OneFile", 5, path))
+        check("attach auto-detects single file field", r1.get("field") == "scan" and r1.get("status") == "ok")
+        check("attach posts to files/upload", captured["path"] == "/api/core/files/upload")
+        check("attach meta uses resolved entityId", b'"entityId": 41' in captured["body"])
+
+        # 2. multiple file fields -> must specify field_name
+        r2 = json.loads(entity.attach_file_to_record("MultiFile", 5, path))
+        check("attach refuses ambiguous file field", "multiple file fields" in r2.get("error", ""))
+        r2b = json.loads(entity.attach_file_to_record("MultiFile", 5, path, "b"))
+        check("attach honours explicit field_name", r2b.get("field") == "b")
+
+        # 3. no file field -> clear error
+        r3 = json.loads(entity.attach_file_to_record("NoFile", 5, path))
+        check("attach reports no file field", "no file" in r3.get("error", "").lower())
+
+        # 4. bogus explicit field_name rejected
+        r4 = json.loads(entity.attach_file_to_record("OneFile", 5, path, "nope"))
+        check("attach rejects unknown field_name", "does not exist" in r4.get("error", ""))
+
+        # 5. missing file short-circuits before any HTTP
+        r5 = json.loads(entity.attach_file_to_record("OneFile", 5, path + ".x"))
+        check("attach reports missing file", "File not found" in r5.get("error", ""))
+    finally:
+        entity.make_request, entity.make_request_raw_bytes = orig_mr, orig_raw
+
+
+def test_tasks_attach_delegates():
+    """tasks.attach_file should delegate to the generic attach with Tasks/attachments."""
+    from suppa_mcp.tools import tasks, entity
+
+    calls = []
+    orig = entity.attach_file_to_record
+    entity.attach_file_to_record = lambda *a, **k: calls.append(a) or "{}"
+    try:
+        tasks.attach_file(99, "/tmp/x.png")
+    finally:
+        entity.attach_file_to_record = orig
+    check("tasks.attach_file delegates to Tasks/attachments",
+          calls and calls[0][0] == "Tasks" and calls[0][3] == "attachments")
+
+
 def main():
     for fn in [
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
@@ -560,6 +672,8 @@ def main():
         test_block_unicode_healing, test_block_custom_order_read, test_block_read_hardening,
         test_confirm_gate,
         test_entity_builder_formats, test_name_map, test_migrate_type_map,
+        test_attachment_filename_safety, test_build_file_upload,
+        test_attach_file_to_record, test_tasks_attach_delegates,
     ]:
         fn()
     passed = sum(1 for _, ok in _results if ok)

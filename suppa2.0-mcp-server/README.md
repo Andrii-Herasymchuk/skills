@@ -99,7 +99,7 @@ or [`examples/generic_mcp.json`](examples/generic_mcp.json).
 | `SUPPA_TZ` | `Europe/Kyiv` | Timezone |
 | `SUPPA_TASKS_ENTITY_ID` | `37` | Entity ID for file uploads |
 
-## Available Tools (52 total)
+## Available Tools (58 total)
 
 ### Tasks (16 tools)
 | Tool | Description |
@@ -142,7 +142,7 @@ or [`examples/generic_mcp.json`](examples/generic_mcp.json).
 | `suppa_delete_block` | Remove block |
 | `suppa_reorder_blocks` | Reorder blocks |
 
-### Entity & Schema (8 tools)
+### Entity & Schema (12 tools)
 | Tool | Description |
 |------|-------------|
 | `suppa_list_entities` | All entities/tables |
@@ -155,6 +155,7 @@ or [`examples/generic_mcp.json`](examples/generic_mcp.json).
 | `suppa_create_record` | Insert record |
 | `suppa_update_record` | Update record |
 | `suppa_delete_record` | Delete record (instance) |
+| `suppa_attach_file_to_record` | Attach a file to any entity record (auto-detects the file field) |
 
 ### Forms (6 tools)
 | Tool | Description |
