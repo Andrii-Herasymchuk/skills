@@ -64,12 +64,12 @@ def _task_filters(
     if active:
         filters.append(make_filter("stage.status.value", _ACTIVE_STATES, "in"))
     if overdue:
-        filters.append(make_filter("deadline", datetime.now(timezone.utc).isoformat(), "<"))
+        filters.append(make_filter("deadline", datetime.now(timezone.utc).replace(microsecond=0).isoformat(), "<"))
         filters.append(make_filter("stage.status.value", _ACTIVE_STATES, "in"))
     if due_today:
         now = datetime.now(timezone.utc)
-        filters.append(make_filter("deadline", now.replace(hour=0, minute=0, second=0).isoformat(), ">="))
-        filters.append(make_filter("deadline", now.replace(hour=23, minute=59, second=59).isoformat(), "<="))
+        filters.append(make_filter("deadline", now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(), ">="))
+        filters.append(make_filter("deadline", now.replace(hour=23, minute=59, second=59, microsecond=0).isoformat(), "<="))
     if project_id:
         filters.append(make_filter("project", {"id": project_id}))
     if workflow_id:
@@ -110,12 +110,23 @@ def search_tasks(
     limit: int = 20,
     offset: int = 0,
 ) -> str:
-    """Search tasks with filters. Use 'my' for current user's tasks, 'active' for open tasks."""
+    """Search tasks with filters. Use 'my' for current user's tasks, 'active' for open tasks.
+
+    Returns {"tasks": [...], "returned": N, "has_more": bool, "next_offset": int|null}.
+    """
     filters = _task_filters(my, active, overdue, due_today,
                             project_id, workflow_id, stage_id, assigned_to_id)
-    results = search_entity("Tasks", filters, TASK_LIST_FIELDS, limit, offset,
-                           search_value=search)
-    return json_response(results)
+    limit = max(1, min(limit, 500))  # cap a page; deeper results come via offset paging
+    # Fetch one extra row so the agent learns whether another page exists.
+    rows = search_entity("Tasks", filters, TASK_LIST_FIELDS, limit + 1, offset,
+                         search_value=search)
+    has_more = len(rows) > limit
+    return json_response({
+        "tasks": rows[:limit],
+        "returned": min(len(rows), limit),
+        "has_more": has_more,
+        "next_offset": offset + limit if has_more else None,
+    })
 
 
 def count_tasks(
@@ -124,9 +135,12 @@ def count_tasks(
     project_id: Optional[int] = None,
     workflow_id: Optional[int] = None,
     search: str = "",
+    overdue: bool = False,
+    due_today: bool = False,
 ) -> str:
     """Count tasks matching filters without returning full data."""
-    filters = _task_filters(my=my, active=active, project_id=project_id, workflow_id=workflow_id)
+    filters = _task_filters(my=my, active=active, overdue=overdue, due_today=due_today,
+                            project_id=project_id, workflow_id=workflow_id)
 
     # The platform has no count endpoint and ignores an `aggregates` request
     # (the search endpoint always returns a bare list of rows, and rejects
@@ -167,7 +181,9 @@ def create_task(
     parent_id: Optional[int] = None,
 ) -> str:
     """Create a new task. Description supports HTML. Deadline accepts 'today', 'tomorrow', '+3d', or ISO datetime."""
-    fields: dict = {"title": title}
+    if not title or not title.strip():
+        return json_response({"error": "Task title must not be empty."})
+    fields: dict = {"title": title.strip()}
     if description:
         fields["htmlDescription"] = wrap_html(description)
     if assigned_to_id:
@@ -183,7 +199,10 @@ def create_task(
     if priority_id:
         fields["priority"] = {"id": priority_id}
     if deadline:
-        fields["deadline"] = parse_deadline(deadline)
+        try:
+            fields["deadline"] = parse_deadline(deadline)
+        except ValueError as e:
+            return json_response({"error": str(e)})
     if parent_id:
         fields["parent"] = {"id": parent_id}
 
@@ -222,7 +241,10 @@ def update_task(
     if priority_id is not None:
         fields["priority"] = {"id": priority_id}
     if deadline is not None:
-        fields["deadline"] = parse_deadline(deadline)
+        try:
+            fields["deadline"] = parse_deadline(deadline)
+        except ValueError as e:
+            return json_response({"error": str(e)})
 
     if not fields:
         return json_response({"error": "No fields to update"})
@@ -267,12 +289,29 @@ def close_task(task_id: int) -> str:
     return json_response(result)
 
 
+# Resolved current-user ids, keyed by (host, access token). The token key means
+# a re-login as a different account naturally misses the cache; bounded so
+# rotating tokens can't grow it without limit.
+_user_id_cache: dict[tuple, int] = {}
+
+
 def _resolve_current_user_id() -> int:
-    """Resolve the numeric id of the authenticated user."""
+    """Resolve (and cache) the numeric id of the authenticated user."""
+    from suppa_mcp import tenants
+    ctx = tenants.current()
+    key = (ctx.host, ctx.get_token())
+    cached = _user_id_cache.get(key)
+    if cached is not None:
+        return cached
+
     me = select_entity("Users", [make_filter("id", "$current-user")],
                        {"id": True, "fullName": True})
     if isinstance(me, dict) and me.get("id") is not None:
-        return int(me["id"])
+        uid = int(me["id"])
+        if len(_user_id_cache) > 32:
+            _user_id_cache.clear()
+        _user_id_cache[key] = uid
+        return uid
     raise RuntimeError("Could not resolve current user id")
 
 
@@ -311,16 +350,20 @@ def add_comment(
 
 
 def get_comments(task_id: int, limit: int = 30) -> str:
-    """Get comments for a task."""
+    """Get the latest N comments for a task, oldest-first.
+
+    Fetches newest-first then reverses: on a long thread the *latest* comments
+    are what matters — ascending fetch would return only the oldest N.
+    """
     results = search_entity(
         "TasksComments",
         [make_filter("owner.id", task_id)],
         {"id": True, "content": True, "createdAt": True, "updatedAt": True,
          "user": {"id": True, "fullName": True}},
         limit=limit,
-        order_by=[{"field": "createdAt", "order": "asc"}],
+        order_by=[{"field": "createdAt", "order": "desc"}],
     )
-    return json_response(results)
+    return json_response(list(reversed(results)))
 
 
 def attach_file(task_id: int, file_path: str) -> str:
@@ -330,21 +373,39 @@ def attach_file(task_id: int, file_path: str) -> str:
 
 
 def list_workflows(name: Optional[str] = None) -> str:
-    """List all workflows (StageWorkflows grouped). Optionally filter by name."""
+    """List workflows with their stages, grouped per workflow.
+
+    The name filter matches the *workflow* name (filtering the bare "name"
+    field here would match stage names — a different thing entirely).
+    """
     filters = []
     if name:
-        filters.append(make_filter("name", f"%{name}%", "like"))
+        filters.append(make_filter("workflow.name", f"%{name}%", "like"))
 
-    # Get unique workflows via stages
-    results = search_entity(
+    rows = search_entity(
         "StageWorkflows",
         filters,
         {"id": True, "name": True, "workflow": {"id": True, "name": True},
          "status": {"id": True, "value": True}, "order": True},
-        limit=200,
+        limit=500,
         order_by=[{"field": "order", "order": "asc"}],
     )
-    return json_response(results)
+
+    # Group the stage rows into one entry per workflow (stages keep their order).
+    grouped: dict[int, dict] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        wf = r.get("workflow") or {}
+        wf_id = wf.get("id")
+        if wf_id is None:
+            continue
+        entry = grouped.setdefault(wf_id, {"id": wf_id, "name": wf.get("name"), "stages": []})
+        entry["stages"].append({
+            "id": r.get("id"), "name": r.get("name"),
+            "status": r.get("status"), "order": r.get("order"),
+        })
+    return json_response({"workflows": list(grouped.values())})
 
 
 def list_stages(workflow_id: int) -> str:

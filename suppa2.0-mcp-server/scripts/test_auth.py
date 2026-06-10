@@ -267,14 +267,23 @@ def test_diagnostics():
     store.save("testing.modern.me", Credentials(jwt(time.time() + 9999), "r",
                                                 time.time() + 9999, time.time() + 99999))
 
-    # Patch the connectivity probe's underlying call.
-    from suppa_mcp.tools import entity
-    orig = entity.list_entities
-    entity.list_entities = lambda search="": '[{"id":1},{"id":2}]'
+    # The probe must pass an explicit ctx to make_request and must NOT swap the
+    # global active tenant — a concurrent tool call would otherwise hit the
+    # wrong instance mid-diagnostics.
+    tenants.set_active(tenants._default_context())
+    seen = {"ctx_hosts": [], "active_during": []}
+
+    def fake_make_request(method, path, body=None, ctx=None, **k):
+        seen["ctx_hosts"].append(ctx.host if ctx else None)
+        seen["active_during"].append(tenants.current().host)
+        return [{"id": 1}, {"id": 2}]
+
+    orig = http_client.make_request
+    http_client.make_request = fake_make_request
     try:
         report = json.loads(tenants.diagnostics(deep=True))
     finally:
-        entity.list_entities = orig
+        http_client.make_request = orig
 
     env = report["environment"]
     check("diagnostics reports environment", "keychain_available" in env and "login_origin" in env)
@@ -282,6 +291,11 @@ def test_diagnostics():
     row = next(t for t in report["tenants"] if t["host"] == "testing.modern.me")
     check("diagnostics probes tenant connectivity", row["connectivity"]["ok"] is True)
     check("diagnostics counts entities", row["connectivity"]["entities_visible"] == 2)
+    check("probe passes explicit ctx per tenant", "testing.modern.me" in seen["ctx_hosts"])
+    default_host = tenants._default_host()
+    check("diagnostics never swaps the active tenant",
+          all(h == default_host for h in seen["active_during"])
+          and tenants.current().host == default_host)
 
     # Non-deep skips connectivity.
     shallow = json.loads(tenants.diagnostics(deep=False))
@@ -423,13 +437,13 @@ def test_confirm_gate():
     finally:
         entity.delete_record = orig
 
-    # update_record gate carries the proposed changes.
+    # update_record gate carries the proposed changes (parsed for display).
     orig2 = entity.update_record
     entity.update_record = lambda *a, **k: "ok"
     try:
         g = json.loads(srv.suppa_update_record("Widget", 5, '{"note":"x"}'))
         check("update_record gated + shows changes",
-              g.get("status") == "confirmation_required" and g.get("proposed_changes") == '{"note":"x"}')
+              g.get("status") == "confirmation_required" and g.get("proposed_changes") == {"note": "x"})
     finally:
         entity.update_record = orig2
 
@@ -440,6 +454,12 @@ def test_confirm_gate():
         ("suppa_delete_page", docs, "delete_page", lambda: srv.suppa_delete_page(8), {"page_id": 8}),
         ("suppa_delete_block", docs, "delete_block", lambda: srv.suppa_delete_block(9), {"block_id": 9}),
         ("suppa_update_form", forms, "update_form", lambda: srv.suppa_update_form(3, name="x"), {"form_id": 3}),
+        # The update-gate bypass routes: move/close mutate a task's stage and
+        # add_field_to_form rewrites a form's schema — all must be gated too.
+        ("suppa_move_task", tasks, "move_task", lambda: srv.suppa_move_task(931, 4), {"task_id": 931}),
+        ("suppa_close_task", tasks, "close_task", lambda: srv.suppa_close_task(931), {"task_id": 931}),
+        ("suppa_add_field_to_form", forms, "add_field_to_form",
+         lambda: srv.suppa_add_field_to_form(3, "note"), {"form_id": 3}),
     ]:
         o = getattr(impl_mod, impl_name)
         setattr(impl_mod, impl_name, lambda *a, **k: "ok")
@@ -492,15 +512,16 @@ def test_entity_builder_formats():
     from suppa_mcp.tools import entity
 
     captured = []
-    orig_mr, orig_ie = entity.make_request, entity.insert_entity
+    orig_mr, orig_ie, orig_se = entity.make_request, entity.insert_entity, entity.search_entity
     entity.make_request = lambda method, path, body=None, **k: captured.append((method, path, body)) or {}
     entity.insert_entity = lambda ent, fields, returning=None: captured.append(("INSERT", ent, fields)) or [{}]
+    entity.search_entity = lambda *a, **k: []  # add_enum_values dedupe probe -> no existing values
     try:
         entity.create_entity("Widget", "Widget", "title")
         entity.add_field("Widget", "owner", "relation", relation_entity="Users")
         entity.add_enum_values("Widget.kind", "a,b")
     finally:
-        entity.make_request, entity.insert_entity = orig_mr, orig_ie
+        entity.make_request, entity.insert_entity, entity.search_entity = orig_mr, orig_ie, orig_se
 
     ce = captured[0][2]
     check("create_entity i18n title object", isinstance(ce.get("title"), dict) and ce["title"]["en"] == "Widget")
@@ -762,6 +783,523 @@ def test_resolve_case_insensitive():
     reset()
 
 
+# --------------------------------------------------------------------------
+# Input hardening: deadlines, JSON params, builder validation
+# --------------------------------------------------------------------------
+
+def test_parse_deadline():
+    from suppa_mcp.utils import parse_deadline
+
+    check("deadline today has no microseconds", "." not in parse_deadline("today"))
+    check("deadline +1w accepted", parse_deadline("+1w") > parse_deadline("+3d"))
+    check("deadline ISO passes through", parse_deadline("2026-06-15T17:00:00+03:00") == "2026-06-15T17:00:00+03:00")
+    check("deadline Z-suffixed ISO accepted", parse_deadline("2026-06-15T17:00:00Z") == "2026-06-15T17:00:00Z")
+    bad = False
+    try:
+        parse_deadline("next week")
+    except ValueError as e:
+        bad = "Unrecognized deadline" in str(e)
+    check("deadline garbage raises instructive error", bad)
+
+    # The tools convert that into a structured error, not a traceback.
+    from suppa_mcp.tools import tasks
+    orig = tasks.insert_entity
+    tasks.insert_entity = lambda *a, **k: [{}]
+    try:
+        g = json.loads(tasks.create_task("T", deadline="someday"))
+        check("create_task bad deadline -> json error", "Unrecognized deadline" in g.get("error", ""))
+    finally:
+        tasks.insert_entity = orig
+
+
+def test_parse_json_param():
+    from suppa_mcp.utils import parse_json_param
+
+    check("json param parses dict", parse_json_param('{"a":1}', "x") == {"a": 1})
+    bad = False
+    try:
+        parse_json_param('{"a":', "fields_json")
+    except ValueError as e:
+        bad = "fields_json" in str(e) and "not valid JSON" in str(e)
+    check("json param names the bad parameter", bad)
+    wrong = False
+    try:
+        parse_json_param('"str"', "fields_json", dict)
+    except ValueError as e:
+        wrong = "must be a JSON dict" in str(e)
+    check("json param enforces expected type", wrong)
+
+
+def test_search_records_tolerance():
+    from suppa_mcp.tools import entity
+
+    captured = {}
+    orig = entity.search_entity
+
+    def fake(ent, filters, fields, limit, offset, order, search, operator="and"):
+        captured.update(filters=filters, fields=fields, order=order,
+                        limit=limit, operator=operator)
+        return []
+
+    entity.search_entity = fake
+    try:
+        # Single filter object and a list of field names are coerced, not rejected.
+        entity.search_records("E", '{"field":"id","value":1,"comparator":"="}', '["id","title"]')
+        check("search_records wraps single filter object", isinstance(captured["filters"], list))
+        check("search_records coerces field-name list", captured["fields"] == {"id": True, "title": True})
+
+        g = json.loads(entity.search_records("E", "not json"))
+        check("search_records bad JSON -> instructive error", "filters_json" in g.get("error", ""))
+        g = json.loads(entity.search_records("E", "[]", '{"id":true}', 20, 0, "", "createdAt:sideways"))
+        check("search_records rejects bad order direction", "asc" in g.get("error", ""))
+
+        # match_any -> OR operator on the wire.
+        entity.search_records("E", "[]", '{"id":true}', match_any=True)
+        check("search_records match_any -> or", captured["operator"] == "or")
+
+        # Pagination contract: fetches limit+1; has_more/next_offset derived from it.
+        entity.search_entity = lambda *a, **k: [{"id": i} for i in range(6)]
+        g = json.loads(entity.search_records("E", "[]", '{"id":true}', limit=5, offset=10))
+        check("search_records pages limit+1 -> has_more", g["has_more"] is True and g["next_offset"] == 15)
+        check("search_records trims to limit", len(g["records"]) == 5 and g["returned"] == 5)
+        entity.search_entity = lambda *a, **k: [{"id": 1}]
+        g = json.loads(entity.search_records("E", "[]", '{"id":true}', limit=5))
+        check("search_records short page -> no more", g["has_more"] is False and g["next_offset"] is None)
+    finally:
+        entity.search_entity = orig
+
+
+def test_get_record():
+    from suppa_mcp.tools import entity
+
+    orig = entity.select_entity
+    entity.select_entity = lambda ent, filt, fields: {"id": 5, "title": "X"}
+    try:
+        g = json.loads(entity.get_record("E", 5, '{"id":true,"title":true}'))
+        check("get_record returns the record", g == {"id": 5, "title": "X"})
+        entity.select_entity = lambda ent, filt, fields: None
+        g = json.loads(entity.get_record("E", 999))
+        check("get_record missing -> clear error", "No record 999" in g.get("error", ""))
+        g = json.loads(entity.get_record("E", 5, "{bad"))
+        check("get_record bad fields_json -> error", "fields_json" in g.get("error", ""))
+    finally:
+        entity.select_entity = orig
+
+
+def test_search_tasks_pagination():
+    from suppa_mcp.tools import tasks
+
+    orig = tasks.search_entity
+    tasks.search_entity = lambda ent, filters, fields, limit, offset, search_value="": [
+        {"id": i} for i in range(limit)]  # always a full page -> more exists
+    try:
+        g = json.loads(tasks.search_tasks(limit=3))
+        check("search_tasks reports has_more", g["has_more"] is True and g["next_offset"] == 3)
+        check("search_tasks trims to limit", len(g["tasks"]) == 3)
+        tasks.search_entity = lambda *a, **k: []
+        g = json.loads(tasks.search_tasks(limit=3))
+        check("search_tasks empty page", g["tasks"] == [] and g["has_more"] is False)
+    finally:
+        tasks.search_entity = orig
+
+
+def test_list_workflows_grouping():
+    from suppa_mcp.tools import tasks
+
+    captured = {}
+    rows = [
+        {"id": 1, "name": "To do", "order": 1, "status": {"value": "active"},
+         "workflow": {"id": 10, "name": "Dev"}},
+        {"id": 2, "name": "Done", "order": 2, "status": {"value": "completed"},
+         "workflow": {"id": 10, "name": "Dev"}},
+        {"id": 3, "name": "Inbox", "order": 1, "status": {"value": "active"},
+         "workflow": {"id": 20, "name": "Support"}},
+    ]
+    orig = tasks.search_entity
+
+    def fake(ent, filters, fields, limit=50, offset=0, order_by=None, search_value=""):
+        captured["filters"] = filters
+        return rows
+
+    tasks.search_entity = fake
+    try:
+        g = json.loads(tasks.list_workflows("Dev"))
+    finally:
+        tasks.search_entity = orig
+    check("list_workflows filters on workflow.name",
+          captured["filters"][0]["field"] == "workflow.name")
+    wfs = {w["id"]: w for w in g["workflows"]}
+    check("list_workflows groups stages per workflow",
+          len(wfs) == 2 and [s["id"] for s in wfs[10]["stages"]] == [1, 2])
+
+
+def test_transient_retry():
+    """5xx on a read request retries once; a write is NEVER blindly retried."""
+    reset()
+    tenants.set_active(tenants._context_for(Ctx.base_url, Ctx.host, env_fallback=""))
+    store.save(Ctx.host, Credentials(jwt(time.time() + 9999), "r", time.time() + 9999, time.time() + 99999))
+
+    class FakeResp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'[{"id":1}]'
+
+    state = {"calls": 0}
+
+    def flaky(req, timeout=60):
+        state["calls"] += 1
+        if state["calls"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
+        return FakeResp()
+
+    orig_urlopen = http_client.urllib.request.urlopen
+    orig_sleep = http_client.time.sleep
+    http_client.time.sleep = lambda s: None
+    try:
+        http_client.urllib.request.urlopen = flaky
+        out = http_client.make_request("POST", "/api/core/data/Tasks/search", {"a": 1})
+        check("read request retries transient 503", state["calls"] == 2 and out == [{"id": 1}])
+
+        state["calls"] = 0
+        http_client.urllib.request.urlopen = flaky
+        threw = False
+        try:
+            http_client.make_request("POST", "/api/core/data/Tasks/insert", {"fields": []})
+        except RuntimeError as e:
+            threw = "503" in str(e)
+        check("write request NOT retried on 503", threw and state["calls"] == 1)
+    finally:
+        http_client.urllib.request.urlopen = orig_urlopen
+        http_client.time.sleep = orig_sleep
+        tenants.set_active(tenants._default_context())
+
+
+def test_read_page_numbering():
+    from suppa_mcp.tools import docs
+
+    blocks = [
+        {"type": "numberedList", "properties": {"title": "<p>first</p>"}},
+        {"type": "numberedList", "properties": {"title": "<p>second</p>"}},
+        {"type": "text", "properties": {"title": "<p>break</p>"}},
+        {"type": "numberedList", "properties": {"title": "<p>restart</p>"}},
+    ]
+    orig = docs._fetch_blocks
+    docs._fetch_blocks = lambda pid: blocks
+    try:
+        text = docs.read_page(1)
+    finally:
+        docs._fetch_blocks = orig
+    check("numbered lists count up", "1. first" in text and "2. second" in text)
+    check("numbering restarts after a break", "1. restart" in text)
+
+
+def test_tool_annotations():
+    """Every tool carries behavior hints; reads/mutations are classified."""
+    import suppa_mcp.server as srv
+
+    tools = {t.name: t for t in srv.mcp._tool_manager.list_tools()}
+    missing = [n for n, t in tools.items() if t.annotations is None]
+    check("all tools annotated", not missing)
+    check("get_task is read-only", tools["suppa_get_task"].annotations.readOnlyHint is True)
+    check("delete_record is destructive", tools["suppa_delete_record"].annotations.destructiveHint is True)
+    check("create_task is additive", tools["suppa_create_task"].annotations.destructiveHint is False
+          and tools["suppa_create_task"].annotations.readOnlyHint is False)
+    check("get_record tool registered", "suppa_get_record" in tools)
+
+
+def test_param_descriptions_and_prompts():
+    """Field descriptions reach the inputSchema; guided prompts are registered."""
+    import suppa_mcp.server as srv
+
+    tools = {t.name: t for t in srv.mcp._tool_manager.list_tools()}
+
+    def desc(tool, param):
+        return tools[tool].parameters["properties"].get(param, {}).get("description", "")
+
+    check("filters_json documents filter shape", "comparator" in desc("suppa_search_records", "filters_json"))
+    check("fields_json documents enum projection", "myEnum" in desc("suppa_search_records", "fields_json"))
+    check("deadline documents grammar", "'tomorrow'" in desc("suppa_create_task", "deadline"))
+    check("confirm warns about approval", "approved" in desc("suppa_update_task", "confirm"))
+    check("every confirm param described",
+          all("approved" in desc(n, "confirm") for n, t in tools.items()
+              if "confirm" in t.parameters.get("properties", {})))
+    check("relation_entity marked required for relations",
+          "REQUIRED" in desc("suppa_add_field", "relation_entity"))
+    check("blocks_json lists block types", "numberedList" in desc("suppa_create_blocks", "blocks_json"))
+
+    prompts = {p.name for p in srv.mcp._prompt_manager.list_prompts()}
+    check("guided prompts registered",
+          {"plan_my_day", "build_entity", "migrate_from_v1"} <= prompts)
+
+    # Second-pass coverage: the frequently used task filters and lookups.
+    check("search_tasks filters described",
+          all(desc("suppa_search_tasks", p) for p in
+              ("search", "my", "active", "overdue", "due_today",
+               "project_id", "workflow_id", "stage_id", "assigned_to_id")))
+    check("count_tasks mirrors search filters", "assigned" in desc("suppa_count_tasks", "my")
+          or "authenticated" in desc("suppa_count_tasks", "my"))
+    check("entity_name described on record tools",
+          all("suppa_list_entities" in desc(t, "entity_name") for t in
+              ("suppa_get_record", "suppa_create_record", "suppa_update_record",
+               "suppa_delete_record", "suppa_describe_entity", "suppa_add_field")))
+    check("move_task stage_id described", "workflow" in desc("suppa_move_task", "stage_id"))
+    check("add_field constraints described", "numeric" in desc("suppa_add_field", "decimal_places"))
+
+
+def test_limit_caps_and_title_validation():
+    """Page limits are clamped to protect the context window; empty titles rejected."""
+    from suppa_mcp.tools import tasks, entity
+
+    seen = {}
+    orig = tasks.search_entity
+    tasks.search_entity = lambda ent, filters, fields, limit, offset, search_value="": seen.update(
+        limit=limit) or []
+    try:
+        tasks.search_tasks(limit=100000)
+        check("search_tasks caps page at 500(+1 probe)", seen["limit"] == 501)
+    finally:
+        tasks.search_entity = orig
+
+    orig2 = entity.search_entity
+    entity.search_entity = lambda *a, **k: seen.update(limit=a[3]) or []
+    try:
+        entity.search_records("E", "[]", '{"id":true}', limit=99999)
+        check("search_records caps page at 500(+1 probe)", seen["limit"] == 501)
+    finally:
+        entity.search_entity = orig2
+
+    # The raw helper also clamps as a backstop.
+    captured = {}
+    orig3 = http_client.make_request
+    http_client.make_request = lambda m, p, b=None, **k: captured.update(body=b) or []
+    try:
+        http_client.search_entity("E", [], {"id": True}, limit=5000)
+        check("search_entity backstop caps at 1000", captured["body"]["limit"] == 1000)
+    finally:
+        http_client.make_request = orig3
+
+    g = json.loads(tasks.create_task("   "))
+    check("create_task rejects empty title", "must not be empty" in g.get("error", ""))
+
+
+def test_insert_block_partial_failure():
+    """If positioning fails after a successful insert, report ids — never bait a retry."""
+    from suppa_mcp.tools import docs
+
+    orig = docs.make_request
+
+    def fake(method, path, body=None, **k):
+        if "custom-order" in path:
+            raise RuntimeError("HTTP 500: order index busy")
+        return [{"id": 71, "type": "text"}]
+
+    docs.make_request = fake
+    try:
+        g = json.loads(docs.insert_block(5, '[{"type":"text","title":"x"}]', after_id=3))
+    finally:
+        docs.make_request = orig
+    check("partial insert reports created ids", g.get("inserted_ids") == [71])
+    check("partial insert warns against re-insert", "Do NOT re-insert" in g.get("warning", ""))
+
+
+def test_silent_null_guard():
+    """create/update_record refuse relation/enum shapes the platform would null."""
+    from suppa_mcp.tools import entity
+
+    SCHEMA = {"id": 9, "fields": [
+        {"name": "title", "type": "text"},
+        {"name": "kind", "type": "enum"},
+        {"name": "owner", "type": "many-to-one"},
+        {"name": "tags", "type": "multi-enum"},
+    ]}
+    inserted = {}
+    orig_mr, orig_ie = entity.make_request, entity.insert_entity
+    entity.make_request = lambda m, p, b=None, **k: SCHEMA
+    entity.insert_entity = lambda ent, rows, returning=None: inserted.update(rows=rows) or [{"id": 1}]
+    try:
+        g = json.loads(entity.create_record("E", '{"kind": 5}'))
+        check("bare enum id refused", "SILENTLY" in g.get("error", "") and "kind" in g["problems"][0])
+        g = json.loads(entity.create_record("E", '{"kind": "alpha"}'))
+        check("bare enum string refused", "kind" in (g.get("problems") or [""])[0])
+        g = json.loads(entity.create_record("E", '{"owner": 42}'))
+        check("bare relation refused", "owner" in (g.get("problems") or [""])[0])
+        g = json.loads(entity.create_record("E", '{"tags": [1, 2]}'))
+        check("bare multi-enum list refused", "tags" in (g.get("problems") or [""])[0])
+
+        inserted.clear()
+        entity.create_record("E", '{"title": "x", "kind": {"id": 5}, "tags": [{"id": 1}]}')
+        check("correct shapes pass through", inserted.get("rows") == [
+            {"title": "x", "kind": {"id": 5}, "tags": [{"id": 1}]}])
+        inserted.clear()
+        entity.create_record("E", '{"kind": null}')
+        check("explicit null (clear) allowed", inserted.get("rows") == [{"kind": None}])
+
+        # Schema unavailable -> validation skipped, write proceeds.
+        entity.make_request = lambda m, p, b=None, **k: (_ for _ in ()).throw(RuntimeError("down"))
+        inserted.clear()
+        entity.create_record("E", '{"kind": 5}')
+        check("schema failure skips guard (write proceeds)", inserted.get("rows") == [{"kind": 5}])
+    finally:
+        entity.make_request, entity.insert_entity = orig_mr, orig_ie
+
+    # update_record path uses the same guard.
+    import suppa_mcp.http_client as hc
+    orig_mr2, orig_upd = entity.make_request, hc.update_entity
+    entity.make_request = lambda m, p, b=None, **k: SCHEMA
+    try:
+        g = json.loads(entity.update_record("E", 1, '{"owner": "me"}'))
+        check("update_record bare relation refused", "owner" in (g.get("problems") or [""])[0])
+    finally:
+        entity.make_request, hc.update_entity = orig_mr2, orig_upd
+
+
+def test_list_entities_slim():
+    """Default listing is a slim summary; full=True returns the raw rows."""
+    from suppa_mcp.tools import entity
+
+    raw = [{"id": 1, "name": "Tasks", "title": "Tasks", "system": True,
+            "fields": [{"name": f"f{i}"} for i in range(50)], "permissions": {"x": 1}}]
+    orig = entity.make_request
+    entity.make_request = lambda m, p, b=None, **k: raw
+    try:
+        slim = json.loads(entity.list_entities(""))
+        check("list_entities trims heavy keys", "fields" not in slim[0] and "permissions" not in slim[0])
+        check("list_entities keeps identifying keys",
+              slim[0]["id"] == 1 and slim[0]["name"] == "Tasks" and slim[0]["system"] is True)
+        full = json.loads(entity.list_entities("", full=True))
+        check("list_entities full=True returns raw", "fields" in full[0])
+        filtered = json.loads(entity.list_entities("nomatch"))
+        check("list_entities search still filters", filtered == [])
+    finally:
+        entity.make_request = orig
+
+
+def test_add_field_validation():
+    from suppa_mcp.tools import entity
+
+    g = json.loads(entity.add_field("E", "f", "datetime"))
+    check("add_field rejects unknown type with guidance",
+          "Unknown field_type" in g.get("error", "") and "valid_types" in g)
+    g = json.loads(entity.add_field("E", "f", "many-to-one"))
+    check("add_field relation requires relation_entity", "relation_entity" in g.get("error", ""))
+    g = json.loads(entity.add_field("E", "f", "enum"))
+    check("add_field enum requires enum_name", "enum_name" in g.get("error", ""))
+
+
+def test_add_enum_values_dedupe():
+    from suppa_mcp.tools import entity
+
+    inserted = {}
+    orig_se, orig_ie = entity.search_entity, entity.insert_entity
+    entity.search_entity = lambda *a, **k: [{"id": 1, "value": "a"}]
+    entity.insert_entity = lambda ent, fields, returning=None: inserted.update(fields=fields) or [{}]
+    try:
+        g = json.loads(entity.add_enum_values("E.kind", "a, b"))
+        check("enum dedupe skips existing value", g["skipped_existing"] == ["a"] and g["added"] == ["b"])
+        check("enum dedupe inserts only new rows",
+              inserted["fields"] == [{"name": "E.kind", "value": "b"}])
+        g = json.loads(entity.add_enum_values("E.kind", " , "))
+        check("enum empty values -> error", "No values" in g.get("error", ""))
+    finally:
+        entity.search_entity, entity.insert_entity = orig_se, orig_ie
+
+
+# --------------------------------------------------------------------------
+# Forms: explicit settings must win; add-field must not re-layout the form
+# --------------------------------------------------------------------------
+
+def test_create_form_settings_precedence():
+    from suppa_mcp.tools import forms
+
+    captured = {}
+    orig = forms.insert_entity
+    forms.insert_entity = lambda ent, rows, returning=None: captured.update(form=rows[0]) or [{"id": 1}]
+    try:
+        forms.create_form("F", settings_json='{"columnsNumber": 3, "formType": "custom"}')
+    finally:
+        forms.insert_entity = orig
+    s = captured["form"]["data"]["formSettings"]
+    check("settings_json columnsNumber not clobbered", s["columnsNumber"] == 3)
+    check("settings_json formType not clobbered", s["formType"] == "custom")
+
+    g = json.loads(forms.create_form("F", schema_json="{bad"))
+    check("create_form bad schema_json -> error", "schema_json" in g.get("error", ""))
+
+
+def test_add_field_to_form_preserves_layout():
+    from suppa_mcp.tools import forms
+
+    existing_field = {"id": "u1", "name": "a", "type": "text",
+                      "position": {"lg": {"x": 2, "y": 5}, "sm": {"x": 2, "y": 5}, "default": {"x": 2, "y": 5}}}
+    form = {"id": 3, "data": {"formShema": [dict(existing_field)],
+                              "formSettings": {"columnsNumber": 2}}}
+    captured = {}
+    orig_sel, orig_mr = forms.select_entity, forms.make_request
+    forms.select_entity = lambda *a, **k: form
+    forms.make_request = lambda m, p, body=None, **k: captured.update(body=body) or {}
+    try:
+        forms.add_field_to_form(3, "note", "textarea")
+    finally:
+        forms.select_entity, forms.make_request = orig_sel, orig_mr
+
+    schema = captured["body"]["fields"]["data"]["formShema"]
+    check("existing field position untouched", schema[0]["position"]["lg"] == {"x": 2, "y": 5})
+    check("new field placed on a fresh row", schema[1]["position"]["lg"] == {"x": 1, "y": 6})
+    check("new field appended", schema[1]["name"] == "note" and len(schema) == 2)
+
+
+# --------------------------------------------------------------------------
+# Comments: latest-N fetched newest-first, returned chronological
+# --------------------------------------------------------------------------
+
+def test_get_comments_latest():
+    from suppa_mcp.tools import tasks
+
+    captured = {}
+
+    def fake_search(entity, filters, fields, limit=50, offset=0, order_by=None, search_value=""):
+        captured["order_by"] = order_by
+        return [{"id": 3}, {"id": 2}, {"id": 1}]  # newest-first from the API
+
+    orig = tasks.search_entity
+    tasks.search_entity = fake_search
+    try:
+        out = json.loads(tasks.get_comments(7, limit=3))
+    finally:
+        tasks.search_entity = orig
+    check("get_comments fetches newest-first", captured["order_by"][0]["order"] == "desc")
+    check("get_comments returns chronological", [c["id"] for c in out] == [1, 2, 3])
+
+
+# --------------------------------------------------------------------------
+# Tenant URL normalisation + .env key filtering
+# --------------------------------------------------------------------------
+
+def test_resolve_url_case():
+    reset()
+    r = tenants.resolve("https://Testing.Modern.Me/")
+    check("resolve URL lower-cases host", r == ("https://testing.modern.me", "testing.modern.me", "testing"))
+    r = tenants.resolve("HTTPS://API.Host.Io/Base/Path")
+    check("resolve URL keeps path case", r[0] == "https://api.host.io/Base/Path" and r[1] == "api.host.io")
+    reset()
+
+
+def test_env_file_suppa_only():
+    from suppa_mcp import config as cfg
+
+    env_path = os.path.join(os.environ["SUPPA_MCP_HOME"], "probe.env")
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write("SUPPA_TEST_PROBE=yes\nAWS_SECRET_ACCESS_KEY=leak\n# comment\nBROKEN LINE\n")
+    os.environ.pop("SUPPA_TEST_PROBE", None)
+    os.environ.pop("AWS_SECRET_ACCESS_KEY", None)
+    from pathlib import Path
+    cfg._load_env_file(Path(env_path))
+    check("env loader imports SUPPA_* keys", os.environ.get("SUPPA_TEST_PROBE") == "yes")
+    check("env loader ignores foreign keys", "AWS_SECRET_ACCESS_KEY" not in os.environ)
+    os.environ.pop("SUPPA_TEST_PROBE", None)
+
+
 def main():
     for fn in [
         test_token_helpers, test_refresh_rotation, test_refresh_skips_when_valid,
@@ -776,6 +1314,15 @@ def main():
         test_attach_file_to_record, test_tasks_attach_delegates,
         test_insert_block_response_guard, test_upload_size_guard,
         test_upload_error_contract, test_resolve_case_insensitive,
+        test_parse_deadline, test_parse_json_param, test_search_records_tolerance,
+        test_add_field_validation, test_add_enum_values_dedupe,
+        test_create_form_settings_precedence, test_add_field_to_form_preserves_layout,
+        test_get_comments_latest, test_resolve_url_case, test_env_file_suppa_only,
+        test_get_record, test_search_tasks_pagination, test_list_workflows_grouping,
+        test_transient_retry, test_read_page_numbering, test_tool_annotations,
+        test_param_descriptions_and_prompts, test_list_entities_slim,
+        test_limit_caps_and_title_validation, test_insert_block_partial_failure,
+        test_silent_null_guard,
     ]:
         fn()
     passed = sum(1 for _, ok in _results if ok)

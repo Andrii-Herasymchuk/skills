@@ -65,8 +65,27 @@ def main():
         print(f"tools/list OK -> {len(names)} tools")
         has_migrate = "suppa_migrate_entities_from_v1" in names
         print(f"migration tool present: {has_migrate}")
+        by_name = {t["name"]: t for t in tools}
+        read_ok = (by_name.get("suppa_get_task", {}).get("annotations") or {}).get("readOnlyHint") is True
+        destr_ok = (by_name.get("suppa_delete_record", {}).get("annotations") or {}).get("destructiveHint") is True
+        print(f"annotations over protocol: read-only={read_ok} destructive={destr_ok}")
+
+        # Server instructions must reach the client, and parameter descriptions
+        # must land in the inputSchema the model reads at call time.
+        instr_ok = "APPROVAL GATES" in (init.get("result", {}).get("instructions") or "")
+        sr = by_name.get("suppa_search_records", {})
+        param_ok = "JSON array of filters" in (
+            sr.get("inputSchema", {}).get("properties", {}).get("filters_json", {}).get("description", ""))
+        print(f"instructions over protocol: {instr_ok}; param descriptions: {param_ok}")
+
+        send(proc, {"jsonrpc": "2.0", "id": 3, "method": "prompts/list", "params": {}})
+        prompts = [p["name"] for p in read_msg(proc).get("result", {}).get("prompts", [])]
+        prompts_ok = {"plan_my_day", "build_entity", "migrate_from_v1"} <= set(prompts)
+        print(f"prompts over protocol: {prompts} -> {prompts_ok}")
+
         print("sample:", ", ".join(names[:5]))
-        return 0 if (init.get("result") and names and has_migrate) else 1
+        return 0 if (init.get("result") and names and has_migrate and read_ok and destr_ok
+                     and instr_ok and param_ok and prompts_ok) else 1
     finally:
         proc.terminate()
         try:

@@ -6,14 +6,13 @@ keys ``formShema`` (list of field objects), ``formSettings`` (dict) and
 ``formShema`` / ``formModul`` is intentional and must be preserved.
 """
 
-import json
 import uuid as _uuid
 from typing import Optional
 
 from suppa_mcp.http_client import (
     make_request, search_entity, select_entity, insert_entity,
 )
-from suppa_mcp.utils import make_filter, json_response
+from suppa_mcp.utils import make_filter, json_response, parse_json_param
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +329,10 @@ def create_form(
     settings = dict(DEFAULT_FORM_SETTINGS)
 
     if schema_json:
-        parsed = json.loads(schema_json)
+        try:
+            parsed = parse_json_param(schema_json, "schema_json")
+        except ValueError as e:
+            return json_response({"error": str(e)})
         if isinstance(parsed, dict):
             schema = parsed.get("formShema", parsed.get("schema", []))
             if "formSettings" in parsed:
@@ -345,12 +347,17 @@ def create_form(
         schema = gen_schema
         settings.update(gen_settings)
 
-    if settings_json:
-        settings.update(json.loads(settings_json))
+    # Apply the scalar args first, THEN the explicit settings_json — an explicit
+    # settings object must win, not be clobbered by the args' defaults.
     settings["columnsNumber"] = columns
     settings["formType"] = form_type
     if entity_name:
         settings["entityId"] = entity_name
+    if settings_json:
+        try:
+            settings.update(parse_json_param(settings_json, "settings_json", dict))
+        except ValueError as e:
+            return json_response({"error": str(e)})
 
     form_view: dict = {
         "name": name,
@@ -394,7 +401,10 @@ def update_form(
         update_fields["name"] = name
 
     if schema_json is not None:
-        parsed = json.loads(schema_json)
+        try:
+            parsed = parse_json_param(schema_json, "schema_json")
+        except ValueError as e:
+            return json_response({"error": str(e)})
         if isinstance(parsed, dict):
             data["formShema"] = parsed.get("formShema", parsed.get("schema", []))
             if "formSettings" in parsed:
@@ -404,8 +414,12 @@ def update_form(
         changed = True
 
     if settings_json is not None:
+        try:
+            new_settings = parse_json_param(settings_json, "settings_json", dict)
+        except ValueError as e:
+            return json_response({"error": str(e)})
         current = dict(data.get("formSettings") or {})
-        current.update(json.loads(settings_json))
+        current.update(new_settings)
         data["formSettings"] = current
         changed = True
 
@@ -449,27 +463,41 @@ def add_field_to_form(
     required: bool = False,
     extra_json: Optional[str] = None,
 ) -> str:
-    """Append a single field to an existing form's schema (data.formShema)."""
+    """Append a single field to an existing form's schema (data.formShema).
+
+    Only the new field is positioned (on a fresh row below the existing layout);
+    existing fields keep their positions — re-running auto-layout over the whole
+    form would silently destroy a manually arranged layout.
+    """
     existing = select_entity(ENTITY_FORMS, [make_filter("id", form_id)], FORM_DETAIL_FIELDS)
     if not existing:
         return json_response({"error": f"Form {form_id} not found"})
 
     data = dict(existing.get("data") or {})
     schema = list(data.get("formShema") or [])
-    settings = data.get("formSettings") or {}
-    columns_number = settings.get("columnsNumber", 1)
 
-    extra = json.loads(extra_json) if extra_json else {}
+    try:
+        extra = parse_json_param(extra_json, "extra_json", dict) if extra_json else {}
+    except ValueError as e:
+        return json_response({"error": str(e)})
     rules = extra.pop("rules", [])
     if required and "required" not in rules:
         rules.append("required")
     if rules:
         extra["rules"] = rules
 
+    max_y = 0
+    for f in schema:
+        if isinstance(f, dict):
+            y = ((f.get("position") or {}).get("lg") or {}).get("y", 0)
+            if isinstance(y, (int, float)):
+                max_y = max(max_y, int(y))
+    extra.setdefault("position", {"x": 1, "y": max_y + 1})
+
     new_field = make_field(field_type, field_name, label or field_name,
                           field_id=field_name, **extra)
     schema.append(new_field)
-    data["formShema"] = auto_layout(schema, columns_number)
+    data["formShema"] = schema
 
     result = make_request("POST", f"/api/core/data/{ENTITY_FORMS}/update/{form_id}",
                          {"fields": {"data": data}})

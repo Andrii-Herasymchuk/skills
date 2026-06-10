@@ -5,20 +5,39 @@ import os
 from typing import Optional
 
 from suppa_mcp.http_client import (
-    make_request, make_request_raw_bytes, search_entity, insert_entity,
+    make_request, make_request_raw_bytes, search_entity, select_entity, insert_entity,
 )
-from suppa_mcp.utils import build_file_upload, make_filter, json_response
+from suppa_mcp.utils import build_file_upload, make_filter, json_response, parse_json_param
 
 # Builder field types that accept file uploads.
 FILE_FIELD_TYPES = ("file", "multi-file")
+
+RELATION_FIELD_TYPES = ("many-to-one", "one-to-many", "many-to-many", "many-to-many-backref")
+
+# Every type the 2.0 builder accepts — used to reject typos client-side with a
+# clear message instead of an opaque server 400.
+VALID_FIELD_TYPES = (
+    "text", "numeric", "integer", "serial", "boolean", "timestamp", "json",
+    "uuid", "multi-language", "icon", "enum", "multi-enum", "file", "multi-file",
+) + RELATION_FIELD_TYPES
 
 
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
 
-def list_entities(search: str = "") -> str:
-    """List all entities (tables) available on the platform."""
+# Keys kept per entity in the default (slim) list_entities output. The raw
+# schema listing can carry full field definitions per entity — hundreds of KB
+# the model rarely needs at the listing stage (describe_entity has the rest).
+_ENTITY_SUMMARY_KEYS = ("id", "name", "title", "alias", "titleFieldName",
+                        "system", "builtin", "description")
+
+
+def list_entities(search: str = "", full: bool = False) -> str:
+    """List all entities (tables) available on the platform.
+
+    Default output is a slim summary per entity; pass full=True for the raw rows.
+    """
     result = make_request("GET", "/api/core/schema")
     if isinstance(result, list) and search:
         search_lower = search.lower()
@@ -26,6 +45,11 @@ def list_entities(search: str = "") -> str:
             search_lower in str(e.get("name", "")).lower()
             or search_lower in str(e.get("title", "")).lower()
         )]
+    if isinstance(result, list) and not full:
+        result = [
+            {k: e[k] for k in _ENTITY_SUMMARY_KEYS if k in e} if isinstance(e, dict) else e
+            for e in result
+        ]
     return json_response(result)
 
 
@@ -43,20 +67,61 @@ def search_records(
     offset: int = 0,
     search: str = "",
     order_by: str = "createdAt:desc",
+    match_any: bool = False,
 ) -> str:
     """Search records of any entity with filters.
     filters_json: JSON array of filter objects [{field, value, comparator}].
     fields_json: JSON object specifying which fields to return.
     order_by: 'field:direction' (e.g. 'createdAt:desc').
+    match_any: when True, filters are combined with OR instead of AND.
+
+    Returns {"records": [...], "returned": N, "has_more": bool, "next_offset": int|null}.
     """
-    filters = json.loads(filters_json)
-    fields = json.loads(fields_json)
+    try:
+        filters = parse_json_param(filters_json, "filters_json")
+        fields = parse_json_param(fields_json, "fields_json")
+    except ValueError as e:
+        return json_response({"error": str(e)})
 
-    order_parts = order_by.split(":")
-    order = [{"field": order_parts[0], "order": order_parts[1] if len(order_parts) > 1 else "desc"}]
+    # Tolerate common near-miss shapes instead of erroring:
+    # a single filter object -> one-element list; a list of field names -> projection.
+    if isinstance(filters, dict):
+        filters = [filters]
+    if isinstance(fields, list):
+        fields = {str(f): True for f in fields}
 
-    results = search_entity(entity_name, filters, fields, limit, offset, order, search)
-    return json_response(results)
+    field, _, direction = order_by.partition(":")
+    direction = direction.strip().lower() or "desc"
+    if direction not in ("asc", "desc"):
+        return json_response({"error": f"order_by direction must be 'asc' or 'desc', got '{direction}'."})
+    order = [{"field": field.strip() or "createdAt", "order": direction}]
+
+    # Fetch one extra row so the agent learns whether another page exists.
+    # Cap at 500/page: larger responses blow the model's context — page instead.
+    limit = max(1, min(limit, 500))
+    rows = search_entity(entity_name, filters, fields, limit + 1, offset, order, search,
+                         operator="or" if match_any else "and")
+    has_more = len(rows) > limit
+    return json_response({
+        "records": rows[:limit],
+        "returned": min(len(rows), limit),
+        "has_more": has_more,
+        "next_offset": offset + limit if has_more else None,
+    })
+
+
+def get_record(entity_name: str, record_id: int, fields_json: str = '{"id": true}') -> str:
+    """Get a single record of any entity by its numeric id."""
+    try:
+        fields = parse_json_param(fields_json, "fields_json", dict)
+    except ValueError as e:
+        return json_response({"error": str(e)})
+    result = select_entity(entity_name, [make_filter("id", record_id)], fields)
+    if result is None:
+        return json_response({
+            "error": f"No record {record_id} in '{entity_name}' (wrong id, deleted, or no access)."
+        })
+    return json_response(result)
 
 
 def create_entity(
@@ -111,9 +176,28 @@ def add_field(
     # The platform has no relation type literally called "relation"; a foreign
     # key is "many-to-one" with the target entity in `relationTarget`.
     resolved_type = "many-to-one" if field_type == "relation" else field_type
-    relation_types = ("many-to-one", "one-to-many", "many-to-many", "many-to-many-backref")
-    if relation_entity and resolved_type not in relation_types:
+    if relation_entity and resolved_type not in RELATION_FIELD_TYPES:
         resolved_type = "many-to-one"
+
+    # Validate client-side: the builder's own errors for these are opaque.
+    if resolved_type not in VALID_FIELD_TYPES:
+        return json_response({
+            "error": f"Unknown field_type '{field_type}'. There is no date/datetime/"
+                     "richtext/email/url/phone/string type — use 'timestamp' "
+                     "(+sub_type='date' for date-only) or 'multi-language'.",
+            "valid_types": list(VALID_FIELD_TYPES),
+        })
+    if resolved_type in RELATION_FIELD_TYPES and not relation_entity:
+        return json_response({
+            "error": f"Field type '{resolved_type}' is a relation — pass relation_entity "
+                     "with the target entity name (e.g. relation_entity='Users').",
+        })
+    if resolved_type in ("enum", "multi-enum") and not enum_name:
+        return json_response({
+            "error": f"Field type '{resolved_type}' requires enum_name — the qualified "
+                     f"'{entity_name}.{field_name}'-style enum key. Create its values "
+                     "with suppa_add_enum_values.",
+        })
 
     field_def: dict = {
         "name": field_name,
@@ -156,14 +240,29 @@ def add_enum_values(
     """Add values to an enum (lookup table). values: comma-separated list of values to add.
 
     enum_name must be the qualified ``Entity.field`` key (e.g. ``Receipts.type``).
+    Values that already exist in the enum are skipped, so a retried call can't
+    create duplicate rows.
     """
     value_list = [v.strip() for v in values.split(",") if v.strip()]
-    fields_list = [{"name": enum_name, "value": v} for v in value_list]
+    if not value_list:
+        return json_response({"error": "No values provided — pass a comma-separated list."})
 
-    # The /api/core/data-bulk/{entity} endpoint returns 201 but silently
-    # persists nothing; the regular insert action actually stores the batch.
-    result = insert_entity("Enums", fields_list)
-    return json_response(result)
+    existing_rows = search_entity(
+        "Enums", [make_filter("name", enum_name)], {"id": True, "value": True}, limit=1000)
+    existing = {str(r.get("value")) for r in existing_rows if isinstance(r, dict)}
+    new_values = [v for v in value_list if v not in existing]
+    skipped = [v for v in value_list if v in existing]
+
+    result = []
+    if new_values:
+        # The /api/core/data-bulk/{entity} endpoint returns 201 but silently
+        # persists nothing; the regular insert action actually stores the batch.
+        result = insert_entity("Enums", [{"name": enum_name, "value": v} for v in new_values])
+    return json_response({
+        "added": new_values,
+        "skipped_existing": skipped,
+        "result": result,
+    })
 
 
 def list_field_types() -> str:
@@ -195,17 +294,93 @@ def list_field_types() -> str:
     return json_response(types)
 
 
+# Field types whose values MUST be reference objects. A bare number/string for
+# these returns HTTP 201 but the platform silently stores NULL (verified live
+# via scripts/silent_error_probe.py) — the worst failure mode an agent can hit.
+_SINGLE_REF_TYPES = ("enum", "many-to-one")
+_MULTI_REF_TYPES = ("multi-enum", "many-to-many", "many-to-many-backref", "one-to-many")
+
+
+def _ref_shape_problems(entity_name: str, fields: dict) -> list[str]:
+    """Detect relation/enum values the platform would silently store as NULL.
+
+    Conservative on purpose: only flags values whose field type is positively
+    identified as a reference type AND whose shape is definitely wrong. If the
+    schema can't be read, validation is skipped — never block a write on a
+    transient schema error.
+    """
+    try:
+        schema = make_request("GET", f"/api/core/schema/{entity_name}")
+        defs = _extract_fields(schema)
+    except Exception:  # noqa: BLE001
+        return []
+    types = {f.get("name"): str(f.get("type", "")).strip().lower().replace("_", "-")
+             for f in defs if f.get("name")}
+
+    def is_ref(v) -> bool:
+        return isinstance(v, dict) and v.get("id") is not None
+
+    problems = []
+    for key, val in fields.items():
+        ftype = types.get(key, "")
+        if val is None:  # explicit clear is fine
+            continue
+        if ftype in _SINGLE_REF_TYPES and not is_ref(val):
+            problems.append(
+                f"'{key}' is a {ftype} field — write it as {{\"id\": N}} "
+                f"(got {json.dumps(val, ensure_ascii=False)[:60]}). A bare value "
+                "returns 201 but the platform silently stores NULL.")
+        elif ftype in _MULTI_REF_TYPES and not (
+                is_ref(val)
+                or (isinstance(val, list) and all(is_ref(x) for x in val))):
+            problems.append(
+                f"'{key}' is a {ftype} field — write it as [{{\"id\": N}}, ...] "
+                f"(got {json.dumps(val, ensure_ascii=False)[:60]}).")
+    return problems
+
+
+def _refuse_silent_null(entity_name: str, fields: dict):
+    problems = _ref_shape_problems(entity_name, fields)
+    if problems:
+        return json_response({
+            "error": "Refused: these values would be SILENTLY stored as NULL by the platform.",
+            "problems": problems,
+            "hint": "Look up ids via suppa_search_records (Enums for enum values; the "
+                    "target entity for relations), then re-send as {\"id\": N}.",
+        })
+    return None
+
+
 def create_record(entity_name: str, fields_json: str) -> str:
-    """Create a new record in any entity. fields_json: JSON object of field values."""
-    fields = json.loads(fields_json)
+    """Create a new record in any entity. fields_json: JSON object of field values.
+
+    Relation/enum values are shape-checked against the schema first — a bare
+    number/string for those fields is refused with guidance, because the
+    platform would return 201 and silently store NULL."""
+    try:
+        fields = parse_json_param(fields_json, "fields_json", dict)
+    except ValueError as e:
+        return json_response({"error": str(e)})
+    refusal = _refuse_silent_null(entity_name, fields)
+    if refusal:
+        return refusal
     result = insert_entity(entity_name, [fields])
     return json_response(result[0] if result else None)
 
 
 def update_record(entity_name: str, record_id: int, fields_json: str) -> str:
-    """Update a record in any entity. fields_json: JSON object of field values to update."""
+    """Update a record in any entity. fields_json: JSON object of field values to update.
+
+    Relation/enum values are shape-checked against the schema first (see
+    create_record) — malformed shapes are refused instead of silently nulled."""
     from suppa_mcp.http_client import update_entity
-    fields = json.loads(fields_json)
+    try:
+        fields = parse_json_param(fields_json, "fields_json", dict)
+    except ValueError as e:
+        return json_response({"error": str(e)})
+    refusal = _refuse_silent_null(entity_name, fields)
+    if refusal:
+        return refusal
     result = update_entity(entity_name, record_id, fields)
     return json_response(result)
 

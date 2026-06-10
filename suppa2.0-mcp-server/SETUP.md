@@ -219,6 +219,8 @@ Set these in the client's `env` block only if you need them; none are required.
 | `SUPPA_MCP_LOGIN_PORT`   | `8080`                    | Local login-page port (must match the Google origin)                                     |
 | `SUPPA_GOOGLE_CLIENT_ID` | (Suppa web client)        | Override the Google OAuth client                                                         |
 | `SUPPA_MCP_HOME`         | `~/.suppa-mcp`            | Where the tenant registry (`tenants.json`) is stored                                     |
+| `SUPPA_HTTP_TIMEOUT`     | `60`                      | Per-request timeout in seconds (uploads use at least 120s)                               |
+| `SUPPA_MCP_DEBUG`        | (unset)                   | `1` logs each request (method, URL, status, duration) to stderr                          |
 
 ---
 

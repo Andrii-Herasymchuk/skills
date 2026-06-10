@@ -14,20 +14,59 @@ def make_filter(field: str, value, comparator: str = "=") -> dict:
 
 
 def parse_deadline(s: str) -> str:
-    """Parse human-friendly deadline strings into ISO datetime."""
+    """Parse human-friendly deadline strings into ISO datetime.
+
+    Accepts: 'today', 'tomorrow', '+Nd'/'+Nh'/'+Nm' (relative), '+Nw' (weeks),
+    or an ISO-8601 datetime. Anything else raises ValueError with guidance —
+    passing free text through to the platform would store a garbage deadline.
+    """
     now = datetime.now(timezone.utc)
-    s = s.strip().lower()
+    raw = s.strip()
+    s = raw.lower()
     if s == "today":
-        return now.replace(hour=23, minute=59, second=59).isoformat()
+        return now.replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
     if s == "tomorrow":
-        return (now + timedelta(days=1)).replace(hour=23, minute=59, second=59).isoformat()
-    m = re.match(r"^\+(\d+)([dhm])$", s)
+        return (now + timedelta(days=1)).replace(hour=23, minute=59, second=59, microsecond=0).isoformat()
+    m = re.match(r"^\+(\d+)([wdhm])$", s)
     if m:
         n, unit = int(m.group(1)), m.group(2)
-        delta = {"d": timedelta(days=n), "h": timedelta(hours=n), "m": timedelta(minutes=n)}[unit]
-        return (now + delta).isoformat()
-    # Assume ISO already
-    return s
+        delta = {"w": timedelta(weeks=n), "d": timedelta(days=n),
+                 "h": timedelta(hours=n), "m": timedelta(minutes=n)}[unit]
+        return (now + delta).replace(microsecond=0).isoformat()
+    # Otherwise it must be a valid ISO-8601 datetime (naive = UTC on the platform).
+    try:
+        datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return raw
+    except ValueError:
+        raise ValueError(
+            f"Unrecognized deadline '{raw}'. Use 'today', 'tomorrow', '+3d', '+2h', "
+            "'+30m', '+1w', or an ISO datetime like '2026-06-15T17:00:00+03:00' "
+            "(naive datetimes are treated as UTC)."
+        ) from None
+
+
+def parse_json_param(raw: str, param: str, expect: type | tuple = (dict, list)):
+    """Parse a JSON string tool parameter, raising an instructive ValueError.
+
+    MCP tools receive structured payloads as JSON *strings*; a malformed one
+    must come back as a clear, actionable message — not a bare JSONDecodeError
+    traceback the model can't act on.
+    """
+    try:
+        value = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as e:
+        detail = f"{e.msg} at position {e.pos}" if isinstance(e, json.JSONDecodeError) else str(e)
+        raise ValueError(
+            f"Parameter '{param}' is not valid JSON ({detail}). "
+            f"Pass a JSON-encoded string, e.g. '{{\"field\": \"value\"}}' — "
+            "check for unescaped quotes or trailing commas."
+        ) from None
+    if not isinstance(value, expect):
+        names = " or ".join(t.__name__ for t in (expect if isinstance(expect, tuple) else (expect,)))
+        raise ValueError(
+            f"Parameter '{param}' must be a JSON {names}, got {type(value).__name__}."
+        )
+    return value
 
 
 # Runs of one or more consecutive \uXXXX / \UXXXXXXXX escape literals.
@@ -93,8 +132,12 @@ def strip_html(html: str) -> str:
 
 
 def json_response(data) -> str:
-    """Convert data to a compact JSON string for MCP tool response."""
-    return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    """Convert data to a compact JSON string for MCP tool response.
+
+    Compact on purpose: tool output is consumed by a model, and indentation on
+    a 20-row result wastes a meaningful share of the context window.
+    """
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def _content_disposition_filename(filename: str) -> str:

@@ -302,10 +302,11 @@ Typical agent‑driven workflows now available without leaving your editor:
 - **Tasks need a user JWT.** Swap `SUPPA_API_KEY` to a user token if task tools
   return empty.
 - **Reversibility.** Deletes are soft‑deletes; still confirm before bulk changes.
-- **Approval gate.** Every `delete`/`update` tool is human-in-the-loop: called
-  without `confirm=true` it performs nothing and returns a `confirmation_required`
-  payload (action, target, proposed changes). Review it with the user, then
-  re-call with `confirm=true`. Entity *schema* changes are add-only (UI-only for
+- **Approval gate.** Every `delete`/`update` tool — including `move_task`,
+  `close_task`, and `add_field_to_form`, which modify existing records — is
+  human-in-the-loop: called without `confirm=true` it performs nothing and
+  returns a `confirmation_required` payload (action, target, proposed changes).
+  Review it with the user, then re-call with `confirm=true`. Entity *schema* changes are add-only (UI-only for
   field removal); entity definitions cannot be deleted via the API at all.
 
 ---

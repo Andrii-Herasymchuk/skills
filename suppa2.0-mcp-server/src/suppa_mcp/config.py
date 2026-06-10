@@ -31,20 +31,31 @@ def _candidate_env_files() -> list[Path]:
     return unique
 
 
+def _load_env_file(path: Path) -> None:
+    """Import SUPPA_*-prefixed keys from one .env file into the process env.
+
+    Only SUPPA_* keys are loaded: the walk-up search can land on an unrelated
+    project's .env, and importing its entire contents would both leak that
+    project's secrets into this process and let foreign variables silently
+    reconfigure the server. Real env vars always win over the file.
+    """
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip("\"'")
+            if key.startswith("SUPPA_") and key not in os.environ:
+                os.environ[key] = value
+
+
 def _load_dotenv() -> None:
     """Minimal .env loader — no external dependency. First match wins."""
     for candidate in _candidate_env_files():
         if candidate.is_file():
-            with open(candidate, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    key, _, value = line.partition("=")
-                    key = key.strip()
-                    value = value.strip().strip("\"'")
-                    if key and key not in os.environ:
-                        os.environ[key] = value
+            _load_env_file(candidate)
             break
 
 
@@ -55,6 +66,11 @@ API_KEY: str = os.environ.get("SUPPA_API_KEY") or os.environ.get("SUPPA_TOKEN") 
 LANG: str = os.environ.get("SUPPA_LANG", "en")
 TZ: str = os.environ.get("SUPPA_TZ", "Europe/Kyiv")
 TASKS_ENTITY_ID: int = int(os.environ.get("SUPPA_TASKS_ENTITY_ID", "37"))
+
+# Default per-request timeout (seconds); uploads use at least 120s.
+HTTP_TIMEOUT: int = int(os.environ.get("SUPPA_HTTP_TIMEOUT", "60"))
+# When truthy, log each request line (method, URL, status, duration) to stderr.
+DEBUG: bool = os.environ.get("SUPPA_MCP_DEBUG", "").lower() in ("1", "true", "yes")
 
 # ---------------------------------------------------------------------------
 # Suppa 1.0 (source platform) — used by the migration connector

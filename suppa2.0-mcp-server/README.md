@@ -98,8 +98,20 @@ or [`examples/generic_mcp.json`](examples/generic_mcp.json).
 | `SUPPA_LANG` | `en` | Language (`en`/`uk`) |
 | `SUPPA_TZ` | `Europe/Kyiv` | Timezone |
 | `SUPPA_TASKS_ENTITY_ID` | `37` | Entity ID for file uploads |
+| `SUPPA_HTTP_TIMEOUT` | `60` | Per-request timeout, seconds |
+| `SUPPA_MCP_DEBUG` | (off) | `1` logs each request line to stderr |
 
-## Available Tools (58 total)
+## Prompts (guided workflows)
+
+Clients that support MCP prompts (e.g. Claude Code slash commands) get three recipes:
+
+| Prompt | What it does |
+|--------|--------------|
+| `plan_my_day` | Triage my overdue / due-today / active tasks into a prioritized plan |
+| `build_entity` | Design-then-create an entity with fields, enums, and a generated form |
+| `migrate_from_v1` | Safe 1.0 → 2.0 migration: dry-run → review plan → execute |
+
+## Available Tools (59 total)
 
 ### Tasks (16 tools)
 | Tool | Description |
@@ -147,7 +159,8 @@ or [`examples/generic_mcp.json`](examples/generic_mcp.json).
 |------|-------------|
 | `suppa_list_entities` | All entities/tables |
 | `suppa_describe_entity` | Full schema |
-| `suppa_search_records` | Query any entity |
+| `suppa_search_records` | Query any entity (paged: `has_more`/`next_offset`; `match_any` for OR filters) |
+| `suppa_get_record` | Get one record by id |
 | `suppa_create_entity` | Create new table |
 | `suppa_add_field` | Add field to entity |
 | `suppa_add_enum_values` | Add enum options |

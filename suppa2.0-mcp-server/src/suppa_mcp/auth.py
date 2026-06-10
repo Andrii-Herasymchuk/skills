@@ -142,6 +142,8 @@ def _post(url: str, *, cookie: str = "", body: dict | None = None, timeout: int 
         raise RuntimeError(f"HTTP {e.code} {e.reason}: {detail}") from e
     except urllib.error.URLError as e:
         raise RuntimeError(f"Connection error: {e.reason}") from e
+    except TimeoutError as e:  # read timeout surfaces bare, not wrapped in URLError
+        raise RuntimeError(f"Auth request to {url} timed out after {timeout}s.") from e
 
 
 # ---------------------------------------------------------------------------
@@ -257,10 +259,14 @@ def _browser_google_login(host: str, timeout: int = 180) -> str:
 
     holder: dict[str, str] = {}
     done = threading.Event()
+    import html as _html
+
     state = secrets.token_urlsafe(24)  # CSRF guard: a foreign tab can't forge a callback
+    # The host comes from user input (suppa_login tenant arg) — escape it so a
+    # crafted "tenant" can't inject markup into the local login page.
     page = (
-        _LOGIN_HTML.replace("__CLIENT_ID__", config.GOOGLE_CLIENT_ID)
-        .replace("__HOST__", host)
+        _LOGIN_HTML.replace("__CLIENT_ID__", _html.escape(config.GOOGLE_CLIENT_ID, quote=True))
+        .replace("__HOST__", _html.escape(host))
         .replace("__STATE__", state)
     )
     port = config.LOGIN_PORT

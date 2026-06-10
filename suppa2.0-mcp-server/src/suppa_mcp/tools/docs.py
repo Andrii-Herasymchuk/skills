@@ -1,6 +1,5 @@
 """Docs, Pages, and PageBlocks tools."""
 
-import json
 import re
 from typing import Optional
 
@@ -8,7 +7,9 @@ from suppa_mcp.http_client import (
     make_request, data_url, custom_order_url, search_entity,
     select_entity, insert_entity, update_entity, remove_entity,
 )
-from suppa_mcp.utils import make_filter, strip_html, json_response, wrap_html, unescape_unicode
+from suppa_mcp.utils import (
+    make_filter, strip_html, json_response, wrap_html, unescape_unicode, parse_json_param,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -46,8 +47,8 @@ BLOCK_FIELDS = {
 # Block content helpers
 # ---------------------------------------------------------------------------
 
-def _block_to_text(block: dict) -> str:
-    """Convert a block to readable text."""
+def _block_to_text(block: dict, list_index: int = 1) -> str:
+    """Convert a block to readable text. ``list_index`` numbers numberedList items."""
     btype = block.get("type", "")
     props = block.get("properties", {})
     title = strip_html(props.get("title", ""))
@@ -60,7 +61,7 @@ def _block_to_text(block: dict) -> str:
     if btype == "bulletList":
         return "• " + title
     if btype == "numberedList":
-        return "1. " + title
+        return f"{list_index}. {title}"
     if btype == "checkList":
         checked = props.get("checked", False)
         return f"[{'x' if checked else ' '}] {title}"
@@ -94,9 +95,19 @@ def _build_block_properties(btype: str, title: str = "", table: dict | None = No
 
 
 def _blocks_from_json(page_id: int, blocks_json: str) -> list[dict]:
-    """Parse a blocks_json array into PageBlocks insert payloads."""
+    """Parse a blocks_json array into PageBlocks insert payloads.
+
+    Raises ValueError (with an actionable message) on malformed JSON or a
+    non-array payload — callers turn that into a structured tool error.
+    """
+    parsed = parse_json_param(blocks_json, "blocks_json", list)
     insert_fields = []
-    for bd in json.loads(blocks_json):
+    for bd in parsed:
+        if not isinstance(bd, dict):
+            raise ValueError(
+                f"blocks_json entries must be objects like {{\"type\": \"text\", "
+                f"\"title\": \"...\"}}, got {type(bd).__name__}."
+            )
         btype = bd.get("type", "text")
         if isinstance(bd.get("properties"), dict):
             props = bd["properties"]
@@ -294,7 +305,11 @@ def get_blocks(page_id: int) -> str:
 
 def read_page(page_id: int) -> str:
     """Read a page's content as human-readable text (markdown-like)."""
-    lines = [_block_to_text(block) for block in _fetch_blocks(page_id)]
+    lines = []
+    number = 0  # running counter for consecutive numberedList blocks
+    for block in _fetch_blocks(page_id):
+        number = number + 1 if block.get("type") == "numberedList" else 0
+        lines.append(_block_to_text(block, list_index=max(number, 1)))
     return "\n\n".join(lines) if lines else "(empty page)"
 
 
@@ -302,8 +317,12 @@ def create_blocks(page_id: int, blocks_json: str) -> str:
     """Create blocks on a page. blocks_json is a JSON array of {type, title, properties?, format?} objects.
     Supported types: text, head1, head2, head3, bulletList, numberedList, checkList, quote, callout, divider, code, table, toggle, image, embed, bookmark, linkToPage, columns, button.
     """
+    try:
+        payload = _blocks_from_json(page_id, blocks_json)
+    except ValueError as e:
+        return json_response({"error": str(e)})
     result = insert_entity(
-        ENTITY_PAGE_BLOCKS, _blocks_from_json(page_id, blocks_json),
+        ENTITY_PAGE_BLOCKS, payload,
         returning={"id": True, "type": True},
     )
     return json_response(result)
@@ -322,8 +341,12 @@ def insert_block(
     if not after_id and not before_id:
         return json_response({"error": "Provide after_id or before_id to specify position"})
 
+    try:
+        payload = _blocks_from_json(page_id, blocks_json)
+    except ValueError as e:
+        return json_response({"error": str(e)})
     res = make_request("POST", data_url(ENTITY_PAGE_BLOCKS, "insert"),
-                      {"fields": _blocks_from_json(page_id, blocks_json),
+                      {"fields": payload,
                        "returning": {"id": True, "type": True}})
     # The insert action normally returns a list of inserted rows, but an empty
     # body unwraps to None and some endpoints return a bare dict — coerce before
@@ -345,7 +368,17 @@ def insert_block(
     elif before_id:
         reorder_body["afterInstanceId"] = before_id
 
-    make_request("POST", custom_order_url(ENTITY_PAGE_BLOCKS), reorder_body)
+    # The blocks already exist at this point. If only the positioning fails,
+    # report partial success with the ids — raising would hide the insert and
+    # bait the agent into retrying, which duplicates the blocks.
+    try:
+        make_request("POST", custom_order_url(ENTITY_PAGE_BLOCKS), reorder_body)
+    except RuntimeError as e:
+        return json_response({
+            "inserted_ids": new_ids,
+            "warning": f"Blocks were created (at the end of the page) but positioning failed: {e}. "
+                       "Do NOT re-insert — use suppa_reorder_blocks with these ids instead.",
+        })
     return json_response({"inserted_ids": new_ids, "position": "after" if after_id else "before", "anchor": after_id or before_id})
 
 
@@ -353,7 +386,18 @@ def update_block(block_id: int, title: Optional[str] = None, properties_json: Op
     """Update a block's content. Provide title (HTML) or full properties_json."""
     fields: dict = {}
     if properties_json:
-        fields["properties"] = json.loads(properties_json)
+        try:
+            props = parse_json_param(properties_json, "properties_json", dict)
+        except ValueError as e:
+            return json_response({"error": str(e)})
+        # Heal \uXXXX-escaped title text on this path too (same rule as
+        # _blocks_from_json): prose blocks are healed, code blocks left verbatim.
+        if isinstance(props.get("title"), str):
+            existing = select_entity(ENTITY_PAGE_BLOCKS, [make_filter("id", block_id)],
+                                     {"id": True, "type": True})
+            if not (isinstance(existing, dict) and existing.get("type") == "code"):
+                props["title"] = unescape_unicode(props["title"])
+        fields["properties"] = props
     elif title is not None:
         # The title path heals \uXXXX escapes — but not for code blocks, where the
         # escapes may be genuine source. update_block has no type arg, so look it up.
@@ -384,7 +428,12 @@ def reorder_blocks(
     if not after_id and not before_id:
         return json_response({"error": "Provide after_id or before_id"})
 
-    ids = [int(x.strip()) for x in block_ids.split(",")]
+    try:
+        ids = [int(x.strip()) for x in block_ids.split(",") if x.strip()]
+    except ValueError:
+        return json_response({"error": f"block_ids must be comma-separated integers, got '{block_ids}'."})
+    if not ids:
+        return json_response({"error": "block_ids is empty — pass at least one block id."})
 
     # API reverses multi-block order, so we always reverse
     body: dict = {

@@ -55,7 +55,11 @@ def load() -> dict[str, dict]:
 def save(reg: dict[str, dict]) -> None:
     p = _path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Atomic write: a crash mid-write must not leave a corrupt tenants.json
+    # (load() would then silently discard every registered tenant).
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
 
 
 def add(host: str, alias: str, base_url: str) -> None:
