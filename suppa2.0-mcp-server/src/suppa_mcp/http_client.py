@@ -49,8 +49,11 @@ def _headers(ctx: TenantContext, token: str, extra: dict | None = None) -> dict[
 
 def _no_token_error(ctx: TenantContext) -> RuntimeError:
     return RuntimeError(
-        f"No Suppa credentials for tenant '{ctx.host}'. "
-        "Set SUPPA_API_KEY (env/.env) or authenticate with suppa_login."
+        f"NOT SIGNED IN to Suppa tenant '{ctx.host}'. This is expected on first use "
+        "and is not a failure to report back as 'broken'. ACTION REQUIRED: call the "
+        "suppa_login tool now — it opens a Google sign-in page in the browser — then "
+        "retry this call. Do NOT ask the user for an API key or token; end users "
+        "don't have one. (A SUPPA_API_KEY env var is an optional CI-only alternative.)"
     )
 
 

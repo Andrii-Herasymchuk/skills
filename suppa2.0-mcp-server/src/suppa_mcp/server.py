@@ -60,6 +60,17 @@ mcp = FastMCP(
     "suppa-2.0",
     instructions="""Suppa Platform MCP Server — manage Tasks, Docs/Pages, Entities, Forms, and file attachments on modern.suppa.me.
 
+AUTHENTICATION — RESOLVE THIS BEFORE ANY OTHER SUPPA WORK
+- Auth is an interactive Google browser sign-in. There is NO API key for an end user to find or paste — so NEVER ask the user for a token, key, or password. If you're tempted to ask for credentials, call suppa_login instead.
+- At the start of Suppa work, if you don't already know the user is signed in, call suppa_list_tenants (cheap, read-only). Look at the ACTIVE tenant: if "authenticated": false or "needs_login": true, the user is not signed in.
+- Whenever the user is not signed in — OR any tool returns "No Suppa credentials" / HTTP 401 / "session could not be refreshed" / a ReloginRequired error — DO NOT STOP and DO NOT ask for a key. Authenticate yourself:
+    1. Call suppa_login  (or suppa_login(tenant="<alias|host|url>") to target a specific instance; default is the active tenant). This OPENS A GOOGLE SIGN-IN PAGE in the user's default browser — a local page served at http://localhost:8080.
+    2. Tell the user in plain words: "I've opened a Google sign-in page in your browser — pick your account to finish signing in." If the browser didn't open, the tool result carries the URL; give it to them to open manually.
+    3. suppa_login blocks until they finish and returns {"status":"ok"}. THEN retry the original action. Tokens are stored in the OS keychain and auto-refresh, so this is a one-time step per tenant — you won't need to repeat it next session.
+- A static SUPPA_API_KEY in the client env is supported (CI / single-tenant) and, when present, means no login is needed — but it is optional and most users won't have one.
+- Use suppa_diagnostics to validate the whole setup; it reports the login_origin that must be whitelisted. ONE-TIME ORG SETUP: the loopback origin (http://localhost:8080) must be added to the Google OAuth client's "Authorized JavaScript origins". If the sign-in page opens but never completes, that missing whitelist entry is almost always why — surface this to the user so an admin can add it.
+- suppa_use_tenant switches the active instance for ALL later calls; suppa_list_tenants shows what's known and authenticated.
+
 DATA BASICS
 - IDs are integers (not UUIDs).
 - Dates are ISO-8601 strings. A naive datetime (no offset) is treated as UTC — include an explicit offset (e.g. +03:00) or pre-convert local times to UTC to avoid a silent shift.
@@ -89,10 +100,6 @@ ENTITY BUILDER (add-only by design)
 - Real field types only: text, numeric, integer, serial, boolean, timestamp, json, uuid, multi-language, icon, enum, multi-enum, file, multi-file, many-to-one, one-to-many, many-to-many, many-to-many-backref. There is NO date/datetime/richtext/email/url/phone type — use timestamp (+sub_type='date') or multi-language.
 - Relations need relation_entity; enums need enum_name (qualified 'Entity.field') with values added via suppa_add_enum_values.
 - Removing/altering existing fields is UI-only by design — this server can only add.
-
-AUTH & TENANTS
-- A 401 / "session could not be refreshed" error means the session expired: run suppa_login (opens a Google sign-in in the browser), then retry.
-- suppa_use_tenant switches the active instance for ALL subsequent calls; suppa_list_tenants shows what's known and authenticated; suppa_diagnostics validates the whole setup.
 
 MIGRATION (Suppa 1.0 → 2.0)
 - Always dry-run first: suppa_migrate_entities_from_v1(dry_run=true, output_file="plan.json"), review/edit the plan, then execute with plan_file="plan.json", dry_run=false.
@@ -757,11 +764,19 @@ def suppa_list_form_field_types() -> str:
 
 @mcp.tool(annotations=_ADD)
 def suppa_login(tenant: TenantArg = "") -> str:
-    """Authenticate to a Suppa tenant via Google in your browser.
+    """Sign in to a Suppa tenant via Google — call this whenever the user is not
+    authenticated (no need to ask them for a key; there isn't one).
 
-    Opens a local sign-in page; pick your Google account. The resulting tokens
-    are stored in the OS keychain and refreshed automatically afterwards — you
-    won't need to log in again until the refresh window lapses.
+    Opens a Google sign-in page in the user's default browser (a local page at
+    http://localhost:8080) and BLOCKS until they pick an account, then exchanges
+    the Google identity for Suppa tokens and stores them in the OS keychain
+    (auto-refreshed afterwards — a one-time step per tenant). Tell the user a
+    sign-in page has opened and to finish there; if the browser didn't open, the
+    returned JSON includes a URL to open manually. Returns {"status":"ok", ...}
+    on success, or {"error": ...} (e.g. the localhost origin isn't whitelisted in
+    the Google OAuth client, or the account isn't a member of that tenant).
+    After a successful login, retry whatever the user originally asked for.
+
     tenant: alias / host / URL (default: the active tenant)."""
     from suppa_mcp import auth
     return auth.login(tenant)

@@ -123,6 +123,16 @@ picker / via `/mcp`.
 
 ## 3. Authenticate & switch tenants
 
+**There is no key or secret to configure.** The first time you ask the agent to
+do anything in Suppa while signed out, it will **automatically open a Google
+sign-in page in your browser** (a local page at `http://localhost:8080`) — just
+pick your account and you're done. Tokens are saved to your OS keychain and
+refreshed automatically, so it's a one-time step per tenant. You can also just
+say **"log in to Suppa"** to trigger it explicitly.
+
+> If the agent ever asks you for an API key, it's mistaken — there isn't one for
+> end users. Tell it to run `suppa_login`.
+
 Talk to the agent in plain language — these map to tools:
 
 | Ask the agent…                    | Tool                 | Effect                                               |

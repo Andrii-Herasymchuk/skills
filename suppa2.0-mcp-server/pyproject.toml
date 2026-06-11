@@ -1,6 +1,6 @@
 [project]
 name = "suppa-mcp"
-version = "1.0.18"
+version = "1.0.19"
 description = "MCP server for the Suppa platform (modern.suppa.me) — Tasks, Docs/Pages, Entities & Schema, Forms, and file attachments, with multi-tenant Google auth"
 readme = "README.md"
 requires-python = ">=3.10"
