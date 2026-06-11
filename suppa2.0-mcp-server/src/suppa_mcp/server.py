@@ -58,7 +58,7 @@ GenFields = Annotated[str | None, Field(
 
 mcp = FastMCP(
     "suppa-2.0",
-    instructions="""Suppa Platform MCP Server — manage Tasks, Docs/Pages, Entities, and Forms on modern.suppa.me.
+    instructions="""Suppa Platform MCP Server — manage Tasks, Docs/Pages, Entities, Forms, and file attachments on modern.suppa.me.
 
 DATA BASICS
 - IDs are integers (not UUIDs).

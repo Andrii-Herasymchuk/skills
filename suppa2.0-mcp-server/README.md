@@ -1,6 +1,6 @@
 # Suppa 2.0 MCP Server
 
-MCP (Model Context Protocol) server for the [Suppa platform](https://modern.suppa.me) — provides AI agents with tools to manage Tasks, Docs/Pages, Entities, and Forms.
+MCP (Model Context Protocol) server for the [Suppa platform](https://modern.suppa.me) — provides AI agents with tools to manage Tasks, Docs/Pages, Entities & Schema, Forms, and file attachments.
 
 ## Why MCP?
 
